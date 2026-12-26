@@ -67,7 +67,7 @@ let lastProbeClearY = 34;
 
 let isPaused = false;
 let activePresetKey = 'periodic';
-const worldTraceModes = { stream: 'flow', city: 'flow', pendulum: 'flow' };
+const worldTraceModes = { stream: 'flow', city: 'flow', pendulum: 'flow', murmuration: 'flow' };
 let stepAccum = 0;
 let stepsSinceSample = 0;
 
@@ -90,6 +90,9 @@ function getTraceMeta() {
   if (typeof sim.sampleEnergyMeta === 'function') {
     return sim.sampleEnergyMeta();
   }
+  if (typeof sim.sampleOrderMeta === 'function') {
+    return sim.sampleOrderMeta();
+  }
   return null;
 }
 
@@ -104,6 +107,8 @@ function syncTraceReadingNow() {
     const e = Math.abs(meta.energy) < 0.005 ? 0 : meta.energy;
     const sign = e > 0 ? '+' : e < 0 ? '−' : ' ';
     traceReading.textContent = `E ${sign}${Math.abs(e).toFixed(2)}`;
+  } else if (mode === 'order' && meta && meta.order !== undefined) {
+    traceReading.textContent = `Φ ${Math.max(0, Math.min(1, meta.order)).toFixed(2)}`;
   } else if (meta && meta.angleDeg !== undefined) {
     const deg = meta.angleDeg;
     const sign = deg > 0 ? '+' : deg < 0 ? '−' : ' ';
@@ -355,7 +360,10 @@ function switchWorld(worldId, useWorldDefaultPreset = false) {
 // World switcher click handlers
 for (const tab of worldTabs) {
   tab.addEventListener('click', () => {
-    switchWorld(tab.dataset.world, tab.dataset.world === 'pendulum');
+    switchWorld(
+      tab.dataset.world,
+      tab.dataset.world === 'pendulum' || tab.dataset.world === 'murmuration'
+    );
   });
 }
 

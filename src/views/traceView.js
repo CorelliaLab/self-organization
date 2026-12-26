@@ -25,13 +25,14 @@ export class TraceView {
     this.capBuf = new Float32Array(this.capacity);
     this.energyBuf = new Float32Array(this.capacity);
     this.targetBuf = new Float32Array(this.capacity);
+    this.orderBuf = new Float32Array(this.capacity);
     this.head = 0;
     this.count = 0;
     this.sampleTick = 0;
 
     // Display configuration (defaults preserve Woodland Stream 100% identically!)
     this.showTimeline = false;
-    this.mode = 'flow'; // 'flow' | 'popcap' | 'energy'
+    this.mode = 'flow'; // 'flow' | 'popcap' | 'energy' | 'order'
 
     // Smoothly adapting vertical scale with a physical floor so laminar stays genuinely flat
     this.minHalfScale = 0.0045;
@@ -70,6 +71,7 @@ export class TraceView {
     this.capBuf.fill(0);
     this.energyBuf.fill(-2);
     this.targetBuf.fill(0);
+    this.orderBuf.fill(0);
     this.head = 0;
     this.count = 0;
     this.halfScale = 0.008;
@@ -83,6 +85,7 @@ export class TraceView {
     this.capBuf[this.head] = meta && meta.cap !== undefined ? meta.cap : 0;
     this.energyBuf[this.head] = meta && meta.energy !== undefined ? meta.energy : -2;
     this.targetBuf[this.head] = meta && meta.target !== undefined ? meta.target : 0;
+    this.orderBuf[this.head] = meta && meta.order !== undefined ? meta.order : 0;
 
     this.head = (this.head + 1) % this.capacity;
     if (this.count < this.capacity) this.count++;
@@ -115,6 +118,8 @@ export class TraceView {
         const e = Math.abs(meta.energy) < 0.005 ? 0 : meta.energy;
         const sign = e > 0 ? '+' : e < 0 ? '−' : ' ';
         this.readingEl.textContent = `E ${sign}${Math.abs(e).toFixed(2)}`;
+      } else if (this.mode === 'order' && meta && meta.order !== undefined) {
+        this.readingEl.textContent = `Φ ${Math.max(0, Math.min(1, meta.order)).toFixed(2)}`;
       } else if (meta && meta.angleDeg !== undefined) {
         const deg = meta.angleDeg;
         const sign = deg > 0 ? '+' : deg < 0 ? '−' : ' ';
@@ -424,6 +429,120 @@ export class TraceView {
         ctx.fill();
 
         ctx.fillStyle = '#c46828';
+        ctx.beginPath();
+        ctx.arc(lastX, lastY, 2.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+      return;
+    }
+
+    if (this.mode === 'order') {
+      // -----------------------------------------------------------------------
+      // VICSEK ORDER PARAMETER MODE: Collective flock polarization Phi(t) in [0, 1]
+      // 0.0 = disordered individual birds -> sharp phase jump toward 1.0 = unified flock!
+      // -----------------------------------------------------------------------
+      const { orderBuf } = this;
+      const topY = padTop + 11;
+      const botY = padTop + plotH - 2;
+      const usableH = Math.max(24, botY - topY);
+      const mapY = (phi) => {
+        const clamped = Math.max(0.0, Math.min(1.0, phi));
+        return botY - clamped * usableH;
+      };
+
+      const yOne = mapY(1.0);
+      const yHalf = mapY(0.5);
+      const yZero = mapY(0.0);
+
+      // Subtle top & baseline guide lines
+      ctx.strokeStyle = 'rgba(66, 46, 62, 0.11)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padLeft, yOne);
+      ctx.lineTo(padLeft + plotW, yOne);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(66, 46, 62, 0.24)';
+      ctx.beginPath();
+      ctx.moveTo(padLeft, yZero);
+      ctx.lineTo(padLeft + plotW, yZero);
+      ctx.stroke();
+
+      // Dashed Vicsek emergence threshold reference at Phi = 0.50
+      ctx.strokeStyle = 'rgba(136, 68, 108, 0.44)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(padLeft, yHalf);
+      ctx.lineTo(padLeft + plotW, yHalf);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Left axis labels
+      ctx.fillStyle = 'rgba(54, 38, 48, 0.80)';
+      ctx.font = '500 8.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('1.0', padLeft - 4, yOne);
+      ctx.fillText('0.5', padLeft - 4, yHalf);
+      ctx.fillText('0', padLeft - 4, yZero);
+
+      // Tiny inline legend
+      ctx.textAlign = 'left';
+      ctx.fillStyle = 'rgba(208, 92, 48, 0.96)';
+      ctx.fillText('● Order Φ', padLeft + 4, padTop + 3);
+      ctx.fillStyle = 'rgba(136, 68, 108, 0.88)';
+      ctx.fillText('--- threshold', padLeft + 62, padTop + 3);
+
+      if (count >= 2) {
+        const grad = ctx.createLinearGradient(0, yOne, 0, yZero);
+        grad.addColorStop(0, 'rgba(218, 106, 56, 0.26)');
+        grad.addColorStop(0.55, 'rgba(210, 126, 72, 0.10)');
+        grad.addColorStop(1, 'rgba(136, 76, 114, 0.02)');
+
+        ctx.beginPath();
+        ctx.moveTo(xStart, yZero);
+        let lastX = xStart;
+        let lastY = yZero;
+        for (let i = 0; i < count; i++) {
+          const p = orderBuf[(startIdx + i) % capacity];
+          const x = xStart + i * stepX;
+          const y = mapY(p);
+          ctx.lineTo(x, y);
+          lastX = x;
+          lastY = y;
+        }
+        ctx.lineTo(lastX, yZero);
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        ctx.beginPath();
+        for (let i = 0; i < count; i++) {
+          const p = orderBuf[(startIdx + i) % capacity];
+          const x = xStart + i * stepX;
+          const y = mapY(p);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = 'rgba(206, 90, 44, 0.95)';
+        ctx.lineWidth = 1.9;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+
+        // Live order-parameter beacon dot
+        const glow = ctx.createRadialGradient(lastX, lastY, 0, lastX, lastY, 8);
+        glow.addColorStop(0, 'rgba(218, 98, 48, 0.48)');
+        glow.addColorStop(1, 'rgba(218, 98, 48, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(lastX, lastY, 8, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#cc5a2c';
         ctx.beginPath();
         ctx.arc(lastX, lastY, 2.7, 0, Math.PI * 2);
         ctx.fill();

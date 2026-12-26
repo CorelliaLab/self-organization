@@ -1,10 +1,12 @@
 import { FluidRudderSim } from '../sim/fluidRudderSim.js';
 import { CityGrowthSim } from '../sim/cityGrowthSim.js';
 import { PendulumSim } from '../sim/pendulumSim.js';
+import { MurmurationSim } from '../sim/murmurationSim.js';
 import { PRESETS as STREAM_PRESETS } from '../sim/presets.js';
 import { OceanScene } from '../views/oceanScene.js';
 import { CityScene } from '../views/cityScene.js';
 import { PendulumScene } from '../views/pendulumScene.js';
+import { MurmurationScene } from '../views/murmurationScene.js';
 
 // Unified Multi-Demo World Registry
 // -----------------------------------------------------------------------------
@@ -150,7 +152,66 @@ const PENDULUM_PRESETS = {
   },
 };
 
-export const WORLD_ORDER = ['stream', 'city', 'pendulum'];
+const MURMURATION_PRESETS = {
+  laminar: {
+    label: 'Scattered',
+    gridCount: 220,        // 220 independent starlings below the Vicsek alignment threshold
+    rudderSpacing: 0.02,   // Alignment ~0 -> individual birds ignore neighbors
+    rudderSize: 0.06,      // Cohesion ~0
+    stiffness: 2.0,        // Short 2.0 m vision
+    current: 0.78,         // High individual noise eta -> disordered gas Fixed Point!
+    flowAngle: 0.90,
+    verticalWaveGain: 0.0,
+    hawkActive: false,
+    seedCoherent: false,
+    warmupSteps: 140,
+    preSampleFrames: 180,
+  },
+  periodic: {
+    label: 'Ribbon Mill',
+    gridCount: 280,        // 280 starlings locked above the Vicsek phase transition!
+    rudderSpacing: 0.90,   // Crisp local alignment -> Phi ~ 0.99
+    rudderSize: 0.72,      // Cohesive sky ribbon banking in a grand circle -> Periodic Orbit!
+    stiffness: 3.8,        // 3.8 m neighbor vision
+    current: 0.04,         // Low noise
+    flowAngle: 1.05,
+    verticalWaveGain: 0.0,
+    hawkActive: false,
+    seedCoherent: true,
+    warmupSteps: 360,
+    preSampleFrames: 340,
+  },
+  quasi: {
+    label: 'Murmuration',
+    gridCount: 300,        // 300 starlings riding golden-hour sunset thermals
+    rudderSpacing: 0.82,   // High local alignment
+    rudderSize: 0.60,      // Graceful breathing cohesion -> 3D undulating Quasi-Periodic torus!
+    stiffness: 3.6,
+    current: 0.07,
+    flowAngle: 1.05,
+    verticalWaveGain: 0.56,
+    hawkActive: false,
+    seedCoherent: true,
+    warmupSteps: 620,
+    preSampleFrames: 340,
+  },
+  chaotic: {
+    label: 'Hawk Attack',
+    gridCount: 280,        // Peregrine Hawk actively stooping through the flock!
+    rudderSpacing: 0.26,   // Lower alignment -> hawk constantly cleaves & scatters sub-clouds into chaos!
+    rudderSize: 0.44,
+    stiffness: 2.7,
+    current: 0.44,
+    flowAngle: 1.45,
+    verticalWaveGain: 0.65,
+    hawkActive: true,
+    seedCoherent: true,
+    warmupSteps: 260,
+    preSampleFrames: 340,
+  },
+};
+
+export const WORLD_ORDER = ['stream', 'city', 'pendulum', 'murmuration'];
 
 export const WORLDS = {
   stream: {
@@ -390,5 +451,95 @@ export const WORLDS = {
     },
     createSim: () => new PendulumSim(),
     createScene: (container, sim, callbacks) => new PendulumScene(container, sim, callbacks),
+  },
+
+  murmuration: {
+    id: 'murmuration',
+    navLabel: 'Murmuration',
+    subtitle: 'Emergent flocking & phase transitions',
+    hint: 'Drag scene to orbit · Send & drag hawk through flock',
+    ariaScene: 'Interactive 3D emergent starling murmuration at golden hour',
+    traceLabel: 'Flock',
+    barrierPlaceLabel: 'Send Hawk',
+    barrierParkLabel: 'Recall Hawk',
+    barrierTitle:
+      'Release or recall a Peregrine Hawk — drag the hawk through the sky to split and sculpt the murmuration live',
+    disturbLabel: 'Startle',
+    disturbTitle: 'Send a sudden acoustic startle burst rippling through the starling flock',
+    resetLabel: 'Scatter',
+    resetTitle:
+      'Scatter all starlings into random headings and watch coherent flocking emerge spontaneously',
+    resetClearsWorld: true,
+    onResetWorld: (sim) => sim.scatter(true),
+    showTimeline: false,
+    traceToggle: {
+      primary: { mode: 'flow', label: 'Heading' },
+      secondary: { mode: 'order', label: 'Order Φ' },
+    },
+    defaultTraceMode: 'flow',
+    hasPaceControl: false,
+    muteSpacingWhenSingle: false,
+    stepsPerFrame: 2,
+    sliderConfig: {
+      count: {
+        label: 'Flock Size',
+        min: 1,
+        max: 360,
+        step: 1,
+        format: (v) => (Math.round(v) === 1 ? '1 bird' : `${Math.round(v)}`),
+      },
+      spacing: {
+        label: 'Alignment',
+        min: 0.00,
+        max: 1.00,
+        step: 0.01,
+        format: (v) => Number(v).toFixed(2),
+      },
+      size: {
+        label: 'Cohesion',
+        min: 0.00,
+        max: 1.00,
+        step: 0.01,
+        format: (v) => Number(v).toFixed(2),
+      },
+      stiffness: {
+        label: 'Vision',
+        min: 1.0,
+        max: 5.5,
+        step: 0.1,
+        format: (v) => `${Number(v).toFixed(1)} m`,
+      },
+      current: {
+        label: 'Noise',
+        min: 0.00,
+        max: 1.00,
+        step: 0.01,
+        format: (v) => Number(v).toFixed(2),
+      },
+      angle: {
+        label: 'Speed',
+        min: 0.40,
+        max: 1.60,
+        step: 0.05,
+        isDegrees: false,
+        format: (v) => `${Number(v).toFixed(2)}×`,
+      },
+    },
+    presets: MURMURATION_PRESETS,
+    defaultPreset: 'quasi',
+    isBarrierActive: (sim) => Boolean(sim.hawkActive),
+    parkBarrier: (sim) => {
+      sim.hawkActive = false;
+    },
+    toggleBarrier: (sim, scene) => {
+      sim.toggleHawk();
+      scene.triggerRippleVisual();
+    },
+    triggerShock: (sim, scene) => {
+      sim.injectDisturbance();
+      scene.triggerRippleVisual();
+    },
+    createSim: () => new MurmurationSim(),
+    createScene: (container, sim, callbacks) => new MurmurationScene(container, sim, callbacks),
   },
 };
