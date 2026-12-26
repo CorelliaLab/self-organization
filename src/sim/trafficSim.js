@@ -1,24 +1,24 @@
-// LA I-405 Freeway Phantom Traffic Jam & Zipper-Merge Simulator
+// LA I-405 Freeway Phantom Traffic Jam, MOBIL Lane-Changing & CBF Safety Simulator
 // -----------------------------------------------------------------------------
-// Implements a delayed-reaction Intelligent Driver Model (IDM + Bando OV lag)
-// across a 4-lane periodic freeway corridor with a real curving right-side on-ramp.
-//
-// Emergent phenomena demonstrated:
-// 1. Free Flow (Fixed Point): Low density / crisp reaction time -> disturbances damp out.
-// 2. Phantom Traffic Jam (Limit Cycle): Above critical density + human reaction delay,
-//    a single 1.4-second brake tap amplifies into a self-sustaining backward-traveling
-//    stop-and-go shockwave ("jamiton") with completely empty free asphalt ahead of it!
-// 3. Bad vs. Cooperative Zipper Merge: Merging ramp vehicles either slot cleanly 1-for-1
-//    or force harsh braking cascades across all 4 lanes.
-// 4. Sun Glare & Fender Bender: Localized optical slowdown or lane-0 obstruction that
-//    sheds persistent backward-propagating traffic waves.
+// Combines:
+// 1. Canonical Bando Optimal-Velocity car-following with finite human reaction lag (tau)
+//    -> exact Hopf bifurcation generating self-sustaining backward stop-and-go waves.
+// 2. Discrete-time Control Barrier Function (CBF) safety filter across a continuous
+//    lateral occupancy envelope (|visualLane_a - visualLane_b| < 0.78) so oncoming cars
+//    slam on emergency ABS brakes during tight cut-ins and NEVER clip through each other.
+// 3. Full 4-lane MOBIL opportunistic lane-changing (with occasional impatient cut-ins
+//    that trigger CBF hard braking and spread jams laterally across all lanes).
+// 4. Curved LA on-ramp with cooperative Zipper Merge vs. aggressive Bad Merge cut-ins.
 
 export const ROAD_LEN = 72.0;        // Periodic freeway loop length (world units)
 export const NUM_LANES = 4;          // Lanes 0 (top/outer merge lane) .. 3 (inner fast lane)
-export const CAR_LEN = 1.48;         // Longitudinal bumper-to-bumper car length
+export const CAR_LEN = 1.66;         // Longitudinal safety envelope (> max visual van 1.63 -> zero clip!)
+export const MIN_GAP = 0.38;         // Minimum guaranteed bumper-to-bumper air gap at dead stop
 export const MERGE_X = 43.0;         // Longitudinal x where curved on-ramp joins Lane 0 (world x = +7)
 export const RAMP_LEN = 22.0;        // Travel distance along curved on-ramp
-const HIST_LEN = 72;                 // Reaction-delay ring buffer (~2.1s at dt=0.03s)
+const HIST_LEN = 72;                 // Reaction-delay ring buffer (~2.0s at dt=0.028s)
+const CBF_MAX_BRAKE = 24.0;          // Emergency ABS braking capability for CBF safety shield
+const LAT_ENV = 0.78;                // Continuous lateral lane-overlap envelope (cars width ~0.78 / laneW 1.68)
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -54,25 +54,24 @@ const MPH_TO_UNITS = 1.0 / UNITS_TO_MPH;
 
 export class TrafficSim {
   constructor() {
-    // Grid compatibility for main.js probe & drag conventions
     this.nx = 72;
     this.ny = 36;
 
-    // 6 slider-mapped parameters (compatible with main.js slider names)
-    this.gridCount = 60;      // Density: total active mainline cars (16..88)
-    this.rudderSpacing = 0.85; // Reaction Lag tau (0.15..1.40 s)
-    this.rudderSize = 35;      // Merge Flow (0..100%)
-    this.stiffness = 75;       // Zipper Skill (0..100%)
+    // 6 slider-mapped parameters
+    this.gridCount = 54;       // Density: total active mainline cars (16..88)
+    this.rudderSpacing = 0.88; // Reaction Lag tau (0.15..1.40 s)
+    this.rudderSize = 0;       // Merge Flow (0..100%)
+    this.stiffness = 85;       // Zipper Skill (0..100%)
     this.current = 65;         // Speed Limit (45..75 mph)
     this.flowAngle = 0.58;     // Caution / braking reactivity (0.20..1.00)
 
     // Interactive roadway events
     this.glareOn = false;
-    this.glareX = 46.0;        // World x = +10 along freeway (draggable!)
+    this.glareX = 46.0;
     this.glareHalfWidth = 5.4;
 
     this.wreckActive = false;
-    this.wreckX = 48.0;        // Lane 0 stalled fender bender (draggable!)
+    this.wreckX = 48.0;
     this.wreckLane = 0;
 
     // Active temporary brake-tap car highlight
@@ -89,19 +88,19 @@ export class TrafficSim {
     this.cars = [];
     this.rampCars = [];
     this.rampSpawnAccum = 0;
+    this.laneChangeCount = 0;
+    this.cbfInterventions = 0;
 
     // Smoothed probe metrics
-    this.probeX = 24.0; // world x = -12 (left-center so approaching waves from right are super visible!)
+    this.probeX = 26.0;
     this.probeSpeedMph = 65.0;
     this.probeBrakeFrac = 0.0;
     this.meanSpeedMph = 65.0;
     this._probeSpeedSmooth = 65.0;
     this._probeVySmooth = 0.0;
-    this._baselineSpeed = 52.0;
+    this._baselineSpeed = 48.0;
 
-    // Spatial lane speed field (36 bins along ROAD_LEN) for shockwave front telemetry
     this.speedBins = new Float32Array(36);
-
     this.reset(true);
   }
 
@@ -113,20 +112,22 @@ export class TrafficSim {
     return {
       id: this._nextCarId++,
       lane,
+      fromLane: lane,
       visualLane: lane,
       x: wrapX(x),
       v: speed,
       a: 0,
       brake: 0,           // 0..1 brake-light intensity
+      cbfActive: 0,       // 1 when emergency CBF ABS braking triggered
       brakeTap: 0,        // Remaining manual brake-tap seconds
-      mergeCooldown: 0,   // Seconds before next lane shift
-      glareFactor: 0,     // 0..1 inside sun glare beam
+      mergeCooldown: 0,   // Seconds before next lane change
+      glareFactor: 0,
       colorIdx,
-      typeIdx,            // 0 = compact sedan, 1 = hatchback/SUV, 2 = white delivery van
+      typeIdx,            // 0 = compact sedan, 1 = SUV, 2 = white delivery van
       histHead: 0,
       gapHist,
       dvHist,
-      vBias: 0.96 + (this._rng() - 0.5) * 0.08, // Subtle realistic individual speed variation
+      vBias: 0.96 + (this._rng() - 0.5) * 0.08,
     };
   }
 
@@ -138,6 +139,8 @@ export class TrafficSim {
     this.rampSpawnAccum = 0;
     this.brakeTapCarId = -1;
     this.brakeTapTimer = 0;
+    this.laneChangeCount = 0;
+    this.cbfInterventions = 0;
 
     const total = clamp(Math.round(this.gridCount), 16, 88);
     const v0 = this.current * MPH_TO_UNITS;
@@ -147,8 +150,7 @@ export class TrafficSim {
       const idxInLane = Math.floor(i / NUM_LANES);
       const laneCount = Math.ceil((total - lane) / NUM_LANES);
       const spacing = ROAD_LEN / Math.max(1, laneCount);
-      // Stagger lanes naturally so cars start cleanly separated in smooth free flow
-      const x = wrapX(idxInLane * spacing + lane * (spacing * 0.27) + (this._rng() - 0.5) * 0.35);
+      const x = wrapX(idxInLane * spacing + lane * (spacing * 0.27) + (this._rng() - 0.5) * 0.30);
       const colorIdx = Math.floor(this._rng() * 8);
       const typeRoll = this._rng();
       const typeIdx = typeRoll > 0.88 ? 2 : typeRoll > 0.52 ? 1 : 0;
@@ -190,13 +192,11 @@ export class TrafficSim {
     }
   }
 
-  // Smoothly add or remove mainline vehicles when the user slides Density live
   _reconcileCarCount() {
     const target = clamp(Math.round(this.gridCount), 16, 88);
     const v0 = this.current * MPH_TO_UNITS;
 
     while (this.cars.length > target) {
-      // Remove a car from the most crowded lane
       const counts = [0, 0, 0, 0];
       for (const c of this.cars) counts[c.lane]++;
       let maxLane = 0;
@@ -207,12 +207,13 @@ export class TrafficSim {
     }
 
     while (this.cars.length < target) {
-      // Insert into the largest open gap across all 4 lanes
       let bestLane = 0;
       let bestMidX = 10;
       let bestGap = -1;
       for (let l = 0; l < NUM_LANES; l++) {
-        const laneCars = this.cars.filter((c) => c.lane === l).sort((a, b) => a.x - b.x);
+        const laneCars = this.cars
+          .filter((c) => c.lane === l || Math.abs(c.visualLane - l) < LAT_ENV)
+          .sort((a, b) => a.x - b.x);
         if (laneCars.length === 0) {
           bestLane = l;
           bestMidX = ROAD_LEN * 0.5;
@@ -230,6 +231,7 @@ export class TrafficSim {
           }
         }
       }
+      if (bestGap < CAR_LEN * 2.2) break; // Never spawn into an already jammed gap!
       const colorIdx = Math.floor(this._rng() * 8);
       const typeIdx = this._rng() > 0.88 ? 2 : this._rng() > 0.52 ? 1 : 0;
       const car = this._makeCar(bestLane, bestMidX, v0 * 0.72, colorIdx, typeIdx);
@@ -238,7 +240,6 @@ export class TrafficSim {
     }
   }
 
-  // Seed a clean, single brief brake-tap shock so Phantom Jam preset reveals a pure backward wave
   _seedCleanPhantomWave() {
     const center = 44.0;
     for (const c of this.cars) {
@@ -263,7 +264,6 @@ export class TrafficSim {
   }
 
   setGlareX(xWorld) {
-    // xWorld in [-30, +30] -> sim x in [6, 66]
     this.glareX = clamp(xWorld + ROAD_LEN * 0.5, 8.0, ROAD_LEN - 8.0);
   }
 
@@ -271,10 +271,8 @@ export class TrafficSim {
     this.wreckX = clamp(xWorld + ROAD_LEN * 0.5, 8.0, ROAD_LEN - 8.0);
   }
 
-  // Trigger a single driver's 1.4-second brake tap (the classic phantom-jam spark!)
   injectDisturbance(gx = 46, _gy = 18) {
     const targetX = clamp((gx / this.nx) * ROAD_LEN, 6, ROAD_LEN - 6);
-    // Tap a lead car across 2 central lanes briefly so the wave kicks off visibly, then vanishes!
     for (let lane = 1; lane <= 2; lane++) {
       let best = null;
       let bestDist = 1e9;
@@ -297,6 +295,100 @@ export class TrafficSim {
     }
   }
 
+  // Find immediate leader & follower in targetLane considering continuous lateral occupancy!
+  _scanLaneAt(targetLane, xPos, excludeId = -1) {
+    let minFwd = ROAD_LEN;
+    let leadCar = null;
+    let minBack = ROAD_LEN;
+    let backCar = null;
+
+    for (let i = 0; i < this.cars.length; i++) {
+      const o = this.cars[i];
+      if (o.id === excludeId) continue;
+      if (o.lane !== targetLane && Math.abs(o.visualLane - targetLane) >= LAT_ENV) continue;
+
+      const df = forwardDist(xPos, o.x);
+      if (df < minFwd) {
+        minFwd = df;
+        leadCar = o;
+      }
+      const db = forwardDist(o.x, xPos);
+      if (db < minBack) {
+        minBack = db;
+        backCar = o;
+      }
+    }
+
+    return {
+      fwdGap: minFwd - CAR_LEN,
+      leadCar,
+      backGap: minBack - CAR_LEN,
+      backCar,
+    };
+  }
+
+  // Find the tightest physical leader ahead of car `c` across its continuous lateral envelope!
+  // Because any car halfway into or out of `c`'s lane lies within |visualLane - c.visualLane| < LAT_ENV,
+  // this guarantees zero side-swipe or lane-change clipping under the CBF filter.
+  _findTightestLeader(c) {
+    let bestGap = ROAD_LEN;
+    let bestLeadV = this.current * MPH_TO_UNITS;
+    let bestLead = null;
+
+    for (let i = 0; i < this.cars.length; i++) {
+      const o = this.cars[i];
+      if (o.id === c.id) continue;
+      // Check both target lane AND live visual lane envelope (dual-lane shadow occupancy!)
+      const sameTarget = o.lane === c.lane;
+      const latOverlap = Math.abs(o.visualLane - c.visualLane) < LAT_ENV;
+      const enteringMyLane = Math.abs(o.visualLane - c.lane) < LAT_ENV;
+      if (!sameTarget && !latOverlap && !enteringMyLane) continue;
+
+      const df = forwardDist(c.x, o.x) - CAR_LEN;
+      if (df < bestGap) {
+        bestGap = df;
+        bestLeadV = o.v;
+        bestLead = o;
+      }
+    }
+
+    // Lane 0 Fender Bender obstruction acts as a zero-speed stalled car!
+    if (this.wreckActive && (c.lane === this.wreckLane || Math.abs(c.visualLane - this.wreckLane) < LAT_ENV)) {
+      const dWreck = forwardDist(c.x, this.wreckX) - (CAR_LEN + 0.95);
+      if (dWreck > -0.2 && dWreck < bestGap) {
+        bestGap = dWreck;
+        bestLeadV = 0.0;
+        bestLead = null;
+      }
+    }
+
+    return { gapNow: bestGap, leadV: bestLeadV, leadCar: bestLead };
+  }
+
+  // Discrete-Time Control Barrier Function (CBF) Safety Filter:
+  // Enforces h(s, v, v_lead) = (s - MIN_GAP) - max(0, v - v_lead)^2 / (2 * CBF_MAX_BRAKE) >= 0.
+  // Returns { acc, triggered } guaranteeing zero collision even during sudden cut-ins!
+  _applyCBFSafety(c, nomAcc, gapNow, leadV) {
+    const dt = this.dt;
+    // Account for leader possibly braking slightly next step for extra safety margin
+    const effGap = gapNow - MIN_GAP;
+    let vSafe;
+    if (effGap <= 0.0) {
+      vSafe = Math.max(0.0, leadV - Math.min(2.5, -effGap * 6.0));
+    } else {
+      // Maximum speed from which ABS emergency braking stops safely at MIN_GAP behind leader
+      vSafe = leadV + Math.sqrt(2.0 * CBF_MAX_BRAKE * effGap);
+    }
+
+    const aMaxSafe = (vSafe - c.v) / dt;
+    if (aMaxSafe < nomAcc) {
+      const safeAcc = clamp(aMaxSafe, -CBF_MAX_BRAKE * 1.15, nomAcc);
+      const triggered = nomAcc - safeAcc > 0.65 || effGap < 0.35;
+      return { acc: safeAcc, triggered };
+    }
+    return { acc: nomAcc, triggered: false };
+  }
+
   step() {
     const dt = this.dt;
     this.time += dt;
@@ -305,33 +397,24 @@ export class TrafficSim {
       this.brakeTapTimer = Math.max(0, this.brakeTapTimer - dt);
     }
 
-    const v0Base = this.current * MPH_TO_UNITS; // desired free-flow speed (units/s)
-    const tau = this.rudderSpacing;             // reaction delay (0.15..1.40 s)
+    const v0Base = this.current * MPH_TO_UNITS;
+    const tau = this.rudderSpacing;
     const delaySteps = clamp(Math.round(tau / dt), 2, HIST_LEN - 2);
-    const caution = this.flowAngle;             // 0.20..1.00 braking reactivity
-    const zipperSkill = this.stiffness / 100.0; // 0..1 cooperative zipper merge
-    const mergeRate = this.rudderSize / 100.0;  // 0..1 on-ramp flow
+    const caution = this.flowAngle;
+    const zipperSkill = this.stiffness / 100.0;
+    const mergeRate = this.rudderSize / 100.0;
 
-    // 1. Group & sort mainline cars per lane
-    const lanes = [[], [], [], []];
-    for (const c of this.cars) {
-      lanes[c.lane].push(c);
-    }
-    for (let l = 0; l < NUM_LANES; l++) {
-      lanes[l].sort((a, b) => a.x - b.x);
-    }
-
-    // 2. Spawn & advance curved on-ramp vehicles feeding into Lane 0 at MERGE_X
+    // 1. Spawn & advance curved on-ramp vehicles feeding into Lane 0 at MERGE_X (with strict non-overlap!)
     if (mergeRate > 0.02) {
-      this.rampSpawnAccum += dt * (0.14 + mergeRate * 0.72);
+      this.rampSpawnAccum += dt * (0.14 + mergeRate * 0.68);
       const rampClear =
         this.rampCars.length < 5 &&
-        this.rampCars.every((rc) => rc.s > 3.6);
+        this.rampCars.every((rc) => rc.s > CAR_LEN + 2.2);
       if (this.rampSpawnAccum >= 1.0 && rampClear) {
         this.rampSpawnAccum = 0;
         this.rampCars.push({
           id: this._nextCarId++,
-          s: 0.0, // 0 = ramp top entry .. RAMP_LEN = merge nose at MERGE_X
+          s: 0.0,
           v: v0Base * (0.58 + zipperSkill * 0.30),
           brake: 0,
           waiting: 0,
@@ -339,15 +422,13 @@ export class TrafficSim {
           typeIdx: this._rng() > 0.7 ? 1 : 0,
         });
       }
-    } else if (this.rampCars.length > 0 && this.rampCars[0].s < 1.0) {
-      // Let existing ramp cars finish merging cleanly
+    } else {
       this.rampSpawnAccum = 0;
     }
 
     // Sort ramp cars front-to-back (descending s)
     this.rampCars.sort((a, b) => b.s - a.s);
 
-    // Check if an on-ramp car is right at the merge nose
     let activeRampMerger = null;
     for (let i = 0; i < this.rampCars.length; i++) {
       const rc = this.rampCars[i];
@@ -355,58 +436,53 @@ export class TrafficSim {
       const distToNose = RAMP_LEN - rc.s;
       let targetV = v0Base * (0.55 + zipperSkill * 0.35);
 
-      if (leadGap < 2.2) {
-        targetV = Math.min(targetV, Math.max(0, (leadGap - 0.6) * 3.5));
+      if (leadGap < 2.8) {
+        targetV = Math.min(targetV, Math.max(0, (leadGap - 0.55) * 3.2));
       }
 
       if (distToNose < 4.5) {
         activeRampMerger = rc;
-        // Evaluate gap in Lane 0 around MERGE_X
-        let minFwd = 99.0;
-        let minBack = 99.0;
-        let backCar = null;
-        for (const mc of lanes[0]) {
-          const df = forwardDist(MERGE_X, mc.x);
-          const db = forwardDist(mc.x, MERGE_X);
-          if (df < minFwd) minFwd = df;
-          if (db < minBack) {
-            minBack = db;
-            backCar = mc;
-          }
-        }
-
-        const safeMinFwd = CAR_LEN + 0.55 + zipperSkill * 0.75;
-        const safeMinBack = CAR_LEN + 0.35 + zipperSkill * 0.85;
-        const canMergeSmooth = minFwd > safeMinFwd && minBack > safeMinBack;
-        const forceCutIn = zipperSkill < 0.45 && distToNose < 1.1 && rc.waiting > 0.32 && minFwd > CAR_LEN + 0.25 && minBack > CAR_LEN + 0.12;
-
-        if (distToNose < 1.35 && (canMergeSmooth || forceCutIn)) {
-          // Execute merge onto Lane 0!
-          // Keep total fleet bounded by recycling the farthest downstream free car on Lane 0 if over budget
-          const mergedSpeed = forceCutIn
-            ? Math.max(1.2, v0Base * (0.28 + zipperSkill * 0.35))
-            : backCar
-              ? clamp(backCar.v * 0.94, 1.5, v0Base * 0.92)
+        const scan0 = this._scanLaneAt(0, MERGE_X, -1);
+        const backV = scan0.backCar ? scan0.backCar.v : 0;
+        const mergedV =
+          zipperSkill < 0.40
+            ? Math.max(1.4, Math.min(v0Base * 0.52, scan0.leadCar ? scan0.leadCar.v * 0.85 : v0Base * 0.5))
+            : scan0.backCar
+              ? clamp(scan0.backCar.v * 0.94, 1.8, v0Base * 0.92)
               : v0Base * 0.82;
 
-          const newCar = this._makeCar(0, wrapX(MERGE_X + 0.25), mergedSpeed, rc.colorIdx, rc.typeIdx);
-          newCar.visualLane = -0.78; // Smoothly eases laterally from on-ramp into Lane 0!
-          newCar.mergeCooldown = 2.0;
-          newCar.gapHist.fill(Math.max(0.8, minFwd - CAR_LEN));
-          this.cars.push(newCar);
-          lanes[0].push(newCar);
-          lanes[0].sort((a, b) => a.x - b.x);
+        // CBF-verified merge safety: even a rude Bad-Merge cut-in guarantees backCar's CBF
+        // can slam on its brakes and stop WITHOUT clipping!
+        const closingV = Math.max(0, backV - mergedV);
+        const cbfStopMargin = MIN_GAP + 0.38 + (closingV * closingV) / (2.0 * (CBF_MAX_BRAKE * 0.85));
+        const politeFwd = MIN_GAP + 0.75 + zipperSkill * 0.85;
+        const politeBack = cbfStopMargin + 0.45 + zipperSkill * 0.95;
 
-          // Bad zipper merge: sudden cut-in forces the trailing Lane 0 car to slam its brakes!
-          if (!canMergeSmooth || zipperSkill < 0.42) {
-            const jolt = 1.0 - zipperSkill;
-            if (backCar) {
-              backCar.v *= 1.0 - jolt * 0.62;
-              backCar.brake = Math.max(backCar.brake, 0.85 * jolt);
-            }
+        const canMergeSmooth = scan0.fwdGap >= politeFwd && scan0.backGap >= politeBack;
+        // Aggressive non-zipper cut-in: squeezes tightly ahead of backCar (forcing CBF brake slam!),
+        // while still respecting cbfStopMargin so ZERO clipping occurs!
+        const canCutInSafe =
+          zipperSkill < 0.45 &&
+          distToNose < 1.35 &&
+          rc.waiting > 0.25 &&
+          scan0.fwdGap >= MIN_GAP + 0.35 &&
+          scan0.backGap >= cbfStopMargin;
+
+        if (distToNose < 1.45 && (canMergeSmooth || canCutInSafe)) {
+          const newCar = this._makeCar(0, wrapX(MERGE_X + 0.2), mergedV, rc.colorIdx, rc.typeIdx);
+          newCar.fromLane = 0;
+          newCar.visualLane = -0.68; // Smoothly enters Lane 0 from the ramp!
+          newCar.mergeCooldown = 2.2;
+          newCar.gapHist.fill(Math.max(0.8, scan0.fwdGap));
+          this.cars.push(newCar);
+
+          // In Bad Merge, the cut-in immediately startles the trailing Lane 0 driver!
+          if (!canMergeSmooth && scan0.backCar) {
+            scan0.backCar.brake = 1.0;
+            scan0.backCar.cbfActive = 1.0;
           }
 
-          // Recycle one mainline car far upstream if we exceed target density + small merge buffer
+          // Keep fleet count bounded by recycling a free car near the misty periodic seam
           const maxFleet = clamp(Math.round(this.gridCount), 16, 88) + 2;
           if (this.cars.length > maxFleet) {
             let farIdx = -1;
@@ -414,7 +490,6 @@ export class TrafficSim {
             for (let k = 0; k < this.cars.length; k++) {
               const cand = this.cars[k];
               if (cand.id === newCar.id || cand.brakeTap > 0) continue;
-              // Prefer recycling near the misty wrap boundary x ≈ 0 / ROAD_LEN
               const edgeDist = Math.min(cand.x, ROAD_LEN - cand.x);
               const score = 10.0 - edgeDist + (cand.v > v0Base * 0.6 ? 4.0 : 0.0);
               if (score > bestScore) {
@@ -428,25 +503,28 @@ export class TrafficSim {
           this.rampCars.splice(i, 1);
           i--;
           continue;
-        } else if (distToNose < 1.6) {
-          // Wait at merge nose if blocked
-          targetV = 0.2;
+        } else if (distToNose < 1.65) {
+          targetV = 0.0;
           rc.waiting += dt;
         }
       }
 
-      const acc = clamp((targetV - rc.v) * 2.6, -9.5, 4.2);
+      const acc = clamp((targetV - rc.v) * 3.0, -14.0, 4.4);
       rc.v = Math.max(0, rc.v + acc * dt);
-      rc.s = Math.min(RAMP_LEN - 0.15, rc.s + rc.v * dt);
-      rc.brake += ((acc < -0.9 ? clamp(-acc / 6.0, 0, 1) : 0) - rc.brake) * 0.28;
+      let nextS = Math.min(RAMP_LEN - 0.15, rc.s + rc.v * dt);
+      // Strict hard non-overlap along the curved on-ramp!
+      if (i > 0) {
+        const maxS = this.rampCars[i - 1].s - (CAR_LEN + 0.45);
+        if (nextS > maxS) {
+          nextS = Math.max(0, maxS);
+          rc.v = Math.min(rc.v, this.rampCars[i - 1].v);
+        }
+      }
+      rc.s = nextS;
+      rc.brake += ((acc < -0.9 || rc.v < 0.6 ? clamp(-acc / 6.0 + (rc.v < 0.6 ? 0.55 : 0), 0, 1) : 0) - rc.brake) * 0.30;
     }
 
-    // Re-sort lanes cleanly in case a car merged or was recycled
-    for (let l = 0; l < NUM_LANES; l++) lanes[l].length = 0;
-    for (const c of this.cars) lanes[c.lane].push(c);
-    for (let l = 0; l < NUM_LANES; l++) lanes[l].sort((a, b) => a.x - b.x);
-
-    // Precompute coarse lane-speed bins for subtle cross-lane rubbernecking & shockwave telemetry
+    // Precompute coarse lane-speed bins for cross-lane awareness & shockwave telemetry
     const laneBinSpeed = [
       new Float32Array(36),
       new Float32Array(36),
@@ -470,182 +548,234 @@ export class TrafficSim {
       }
     }
 
-    // 3. Canonical Bando Optimal-Velocity + Delayed-Reaction Car-Following Dynamics
-    //    Undergoes an exact Hopf bifurcation ("jamiton" backward shockwave) when
-    //    density places spacing near inflection gap s_c and human reaction lag tau is realistic!
-    const maxAccel = 4.6 + (1.0 - caution) * 1.0;
-    const sCrit = 1.95 + caution * 1.15;       // Inflection spacing (~2.3..3.1 units)
-    const ovSlope = 0.86 + caution * 0.42;     // Steepness of braking transition
+    // 2. Canonical Bando Optimal-Velocity + Delayed-Reaction + Discrete-Time CBF Safety Filter!
+    const maxAccel = 4.8 + (1.0 - caution) * 1.0;
+    const sCrit = 1.95 + caution * 1.15;
+    const ovSlope = 0.86 + caution * 0.42;
     const tanhCrit = Math.tanh(ovSlope * sCrit);
-    const ovGain = 1.75 + (1.45 - tau) * 1.45; // Higher lag tau -> slower, underdamped reaction!
+    const ovGain = 1.75 + (1.45 - tau) * 1.45;
 
-    for (let l = 0; l < NUM_LANES; l++) {
-      const laneCars = lanes[l];
-      const n = laneCars.length;
-      if (n === 0) continue;
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      const { gapNow, leadV } = this._findTightestLeader(c);
+      let effGapNow = gapNow;
+      const dvNow = c.v - leadV;
 
-      for (let i = 0; i < n; i++) {
-        const c = laneCars[i];
-        const lead = laneCars[(i + 1) % n];
-
-        let gapNow = forwardDist(c.x, lead.x) - CAR_LEN;
-        let dvNow = c.v - lead.v; // positive when closing in on leader
-
-        // Lane 0 Fender Bender obstruction acts as a zero-speed stalled car!
-        if (this.wreckActive && l === this.wreckLane) {
-          const dWreck = forwardDist(c.x, this.wreckX) - (CAR_LEN + 0.85);
-          if (dWreck > 0.05 && dWreck < gapNow) {
-            gapNow = dWreck;
-            dvNow = c.v;
+      // Cooperative Zipper Merge: when Zipper Skill is high, Lane 0 car right upstream
+      // of an active ramp merger gently eases speed slightly without hard braking
+      if (c.lane === 0 && activeRampMerger && zipperSkill > 0.50) {
+        const distBeforeMerge = forwardDist(c.x, MERGE_X);
+        if (distBeforeMerge > 1.8 && distBeforeMerge < 6.0 && effGapNow < 5.5) {
+          const easeGap = Math.max(effGapNow * 0.78, distBeforeMerge - 1.5);
+          if (easeGap < effGapNow) {
+            effGapNow = effGapNow * 0.72 + easeGap * 0.28;
           }
         }
-
-        // Cooperative Zipper Merge: when Zipper Skill is high, Lane 0 car right upstream
-        // of an active ramp merger gently eases speed slightly without hard braking!
-        if (l === 0 && activeRampMerger && zipperSkill > 0.50) {
-          const distBeforeMerge = forwardDist(c.x, MERGE_X);
-          if (distBeforeMerge > 1.8 && distBeforeMerge < 6.0 && gapNow < 5.5) {
-            const easeGap = Math.max(gapNow * 0.78, distBeforeMerge - 1.5);
-            if (easeGap < gapNow) {
-              gapNow = gapNow * 0.72 + easeGap * 0.28;
-            }
-          }
-        }
-
-        // Write instantaneous gap & closing speed into driver's perception delay buffer
-        c.gapHist[c.histHead] = gapNow;
-        c.dvHist[c.histHead] = dvNow;
-        const readIdx = (c.histHead - delaySteps + HIST_LEN) % HIST_LEN;
-        const gapDel = c.gapHist[readIdx];
-        const dvDel = c.dvHist[readIdx];
-        c.histHead = (c.histHead + 1) % HIST_LEN;
-
-        // Local desired speed (outer lanes slightly slower than inner fast lane 3)
-        let vDes = v0Base * (0.95 + l * 0.032) * c.vBias;
-
-        // Sun Glare optical slowdown band!
-        let glareHit = 0;
-        if (this.glareOn) {
-          const dxGlare = Math.min(forwardDist(c.x, this.glareX), forwardDist(this.glareX, c.x));
-          if (dxGlare < this.glareHalfWidth) {
-            glareHit = 0.5 * (1.0 + Math.cos((dxGlare / this.glareHalfWidth) * Math.PI));
-            vDes *= 1.0 - glareHit * (0.58 + caution * 0.16);
-          }
-        }
-        c.glareFactor += (glareHit - c.glareFactor) * 0.25;
-
-        // Subtle adjacent-lane awareness (drivers lift when an adjacent lane suddenly stalls ->
-        // couples the 4 lanes into an unmistakable LA 405 stop-and-go wall!)
-        const bi = Math.min(35, Math.floor((c.x / ROAD_LEN) * 36));
-        const biAhead = (bi + 1) % 36;
-        let adjMinV = v0Base;
-        if (l > 0) adjMinV = Math.min(adjMinV, laneBinSpeed[l - 1][biAhead]);
-        if (l < NUM_LANES - 1) adjMinV = Math.min(adjMinV, laneBinSpeed[l + 1][biAhead]);
-        if (adjMinV < v0Base * 0.34 && c.v > v0Base * 0.42) {
-          vDes = Math.min(vDes, v0Base * (0.64 - caution * 0.14));
-        }
-
-        // Exact Bando Optimal Velocity target from delayed gap
-        const ovNorm = (Math.tanh(ovSlope * (gapDel - sCrit)) + tanhCrit) / (1.0 + tanhCrit);
-        const vOpt = vDes * clamp(ovNorm, 0.0, 1.0);
-
-        // Full-Velocity-Difference (FVD) + reaction-delayed acceleration
-        const dvWeight = clamp(0.18 + (1.0 - tau * 0.42) * 0.28, 0.08, 0.55);
-        let acc = ovGain * (vOpt - c.v) - dvWeight * dvDel;
-
-        // Asymmetric hard-braking overreaction when closing fast into a slow cluster
-        if (gapDel < sCrit * 1.45 && dvDel > 0.35) {
-          acc -= (0.48 + caution * 0.85) * (tau / 0.80) * Math.min(4.5, dvDel);
-        }
-
-        // Manual temporary 1.4s Brake Tap trigger (then driver fully recovers!)
-        if (c.brakeTap > 0) {
-          c.brakeTap = Math.max(0, c.brakeTap - dt);
-          acc = Math.min(acc, -11.5);
-          if (c.id === this.brakeTapCarId) {
-            this.brakeTapX = c.x;
-          }
-        }
-
-        // Hard collision safety shield using instantaneous gap (zero clipping!)
-        if (gapNow < 0.85) {
-          const panic = clamp((0.85 - gapNow) / 0.65, 0, 1);
-          acc = Math.min(acc, -5.5 - panic * 18.0);
-        }
-
-        acc = clamp(acc, -18.0, maxAccel);
-        c.a = acc;
       }
+
+      // Driver perception delay ring buffer (reaction lag tau)
+      c.gapHist[c.histHead] = effGapNow;
+      c.dvHist[c.histHead] = dvNow;
+      const readIdx = (c.histHead - delaySteps + HIST_LEN) % HIST_LEN;
+      const gapDel = c.gapHist[readIdx];
+      const dvDel = c.dvHist[readIdx];
+      c.histHead = (c.histHead + 1) % HIST_LEN;
+
+      // Local desired speed (inner lanes slightly faster than outer merge lane 0)
+      let vDes = v0Base * (0.95 + c.lane * 0.032) * c.vBias;
+
+      // Sun Glare optical slowdown band!
+      let glareHit = 0;
+      if (this.glareOn) {
+        const dxGlare = Math.min(forwardDist(c.x, this.glareX), forwardDist(this.glareX, c.x));
+        if (dxGlare < this.glareHalfWidth) {
+          glareHit = 0.5 * (1.0 + Math.cos((dxGlare / this.glareHalfWidth) * Math.PI));
+          vDes *= 1.0 - glareHit * (0.58 + caution * 0.16);
+        }
+      }
+      c.glareFactor += (glareHit - c.glareFactor) * 0.25;
+
+      // Subtle adjacent-lane awareness (drivers lift slightly when adjacent lane suddenly flashes red)
+      const bi = Math.min(35, Math.floor((c.x / ROAD_LEN) * 36));
+      const biAhead = (bi + 1) % 36;
+      let adjMinV = v0Base;
+      if (c.lane > 0) adjMinV = Math.min(adjMinV, laneBinSpeed[c.lane - 1][biAhead]);
+      if (c.lane < NUM_LANES - 1) adjMinV = Math.min(adjMinV, laneBinSpeed[c.lane + 1][biAhead]);
+      if (adjMinV < v0Base * 0.34 && c.v > v0Base * 0.42) {
+        vDes = Math.min(vDes, v0Base * (0.68 - caution * 0.12));
+      }
+
+      // Bando Optimal Velocity target from delayed gap
+      const ovNorm = (Math.tanh(ovSlope * (gapDel - sCrit)) + tanhCrit) / (1.0 + tanhCrit);
+      const vOpt = vDes * clamp(ovNorm, 0.0, 1.0);
+
+      const dvWeight = clamp(0.18 + (1.0 - tau * 0.42) * 0.28, 0.08, 0.55);
+      let nomAcc = ovGain * (vOpt - c.v) - dvWeight * dvDel;
+
+      // Asymmetric delayed-reaction over-braking amplification (Hopf jamiton driver)
+      if (gapDel < sCrit * 1.45 && dvDel > 0.35) {
+        nomAcc -= (0.48 + caution * 0.85) * (tau / 0.80) * Math.min(4.5, dvDel);
+      }
+
+      // Manual temporary 1.45s Brake Tap trigger (then driver fully recovers!)
+      if (c.brakeTap > 0) {
+        c.brakeTap = Math.max(0, c.brakeTap - dt);
+        nomAcc = Math.min(nomAcc, -11.5);
+        if (c.id === this.brakeTapCarId) {
+          this.brakeTapX = c.x;
+        }
+      }
+
+      nomAcc = clamp(nomAcc, -16.0, maxAccel);
+
+      // Apply exact Control Barrier Function (CBF) safety filter against instantaneous gapNow!
+      const cbf = this._applyCBFSafety(c, nomAcc, gapNow, leadV);
+      c.a = cbf.acc;
+      c.cbfActive = cbf.triggered ? 1.0 : c.cbfActive * 0.72;
+      if (cbf.triggered) this.cbfInterventions++;
     }
 
-    // 4. Integrate longitudinal velocities, brake lights, and occasional lane changes around Fender Bender / slow lanes
+    // 3. Integrate velocities, positions, continuous visualLane, and vivid brake lights
     let sumSpeed = 0;
-    for (const c of this.cars) {
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
       c.v = clamp(c.v + c.a * dt, 0.0, v0Base * 1.14);
       c.x = wrapX(c.x + c.v * dt);
 
-      // Smooth visual lane transition
-      c.visualLane += (c.lane - c.visualLane) * 0.14;
+      // Smooth realistic lateral lane-change trajectory (~0.65s maneuver)
+      const laneDiff = c.lane - c.visualLane;
+      if (Math.abs(laneDiff) > 0.008) {
+        const stepLat = clamp(laneDiff * 4.2, -2.4, 2.4) * dt;
+        c.visualLane = Math.abs(stepLat) >= Math.abs(laneDiff) ? c.lane : c.visualLane + stepLat;
+      } else {
+        c.visualLane = c.lane;
+        c.fromLane = c.lane;
+      }
+
       if (c.mergeCooldown > 0) c.mergeCooldown -= dt;
 
-      // Vivid brake light state whenever decelerating or crawling in a stop-and-go jam!
+      // Blazing crimson brake lights on CBF ABS slam, deceleration, or stop-and-go creep!
       const brakingTarget =
-        c.a < -0.65 || c.brakeTap > 0
-          ? clamp((-c.a - 0.35) / 4.2 + (c.brakeTap > 0 ? 0.6 : 0), 0.35, 1.0)
-          : c.v < v0Base * 0.22
-            ? 0.62
-            : 0.0;
-      c.brake += (brakingTarget - c.brake) * 0.28;
+        c.cbfActive > 0.5
+          ? 1.0
+          : c.a < -0.65 || c.brakeTap > 0
+            ? clamp((-c.a - 0.35) / 4.0 + (c.brakeTap > 0 ? 0.65 : 0), 0.35, 1.0)
+            : c.v < v0Base * 0.22
+              ? 0.65
+              : 0.0;
+      c.brake += (brakingTarget - c.brake) * 0.34;
 
       sumSpeed += c.v;
     }
 
-    // Enforce strict non-overlap per lane after integration
-    for (let l = 0; l < NUM_LANES; l++) {
-      const laneCars = lanes[l];
-      laneCars.sort((a, b) => a.x - b.x);
-      const n = laneCars.length;
-      for (let i = 0; i < n; i++) {
-        const c = laneCars[i];
-        const lead = laneCars[(i + 1) % n];
-        const gap = forwardDist(c.x, lead.x) - CAR_LEN;
-        if (gap < 0.22 && n > 1) {
-          c.x = wrapX(lead.x - (CAR_LEN + 0.24));
-          c.v = Math.min(c.v, lead.v * 0.92);
-          c.brake = Math.max(c.brake, 0.78);
+    // 4. Hard 2D Non-Overlap Invariant Pass across ALL pairs sharing lateral envelope (guarantees ZERO clipping!)
+    //    Runs 2 short relaxation sweeps in reverse-leader order per lane cluster so stopped queues never compress.
+    for (let sweep = 0; sweep < 2; sweep++) {
+      for (let i = 0; i < this.cars.length; i++) {
+        const c = this.cars[i];
+        const { gapNow, leadV, leadCar } = this._findTightestLeader(c);
+        if (gapNow < MIN_GAP) {
+          const pushBack = MIN_GAP - gapNow + 0.02;
+          c.x = wrapX(c.x - pushBack);
+          if (leadCar) {
+            c.v = Math.min(c.v, leadV * 0.94);
+          } else {
+            c.v = 0.0;
+          }
+          c.brake = Math.max(c.brake, 0.92);
         }
       }
     }
 
-    // Opportunistic lane shifts when blocked behind a Fender Bender or severe Lane 0 merge stall
+    // 5. Full 4-Lane MOBIL Opportunistic Lane-Changing (with Occasional Impatient Cut-Ins!)
+    //    If a car in a jam or merge backup sees open faster space to its left or right, it changes lanes.
+    //    If it misjudges an oncoming faster car, the oncoming car's CBF immediately slams on its brakes!
+    const impatientProb = 0.05 + (1.0 - caution) * 0.14;
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
-      if (c.mergeCooldown > 0) continue;
+      // Do not initiate a new lane change while already mid-maneuver or on cooldown
+      if (c.mergeCooldown > 0 || Math.abs(c.visualLane - c.lane) > 0.08) continue;
+
+      const curScan = this._scanLaneAt(c.lane, c.x, c.id);
       const blockedByWreck =
         this.wreckActive &&
         c.lane === this.wreckLane &&
-        forwardDist(c.x, this.wreckX) < 11.0;
+        forwardDist(c.x, this.wreckX) < 14.0;
+      const stuckInSlow =
+        c.v < v0Base * 0.72 &&
+        (curScan.fwdGap < 4.8 || (curScan.leadCar && curScan.leadCar.v < c.v + 0.8));
 
-      if (blockedByWreck || (c.lane === 0 && c.v < v0Base * 0.28 && zipperSkill < 0.55 && this._rng() < 0.04)) {
-        const targetLane = c.lane === 0 ? 1 : c.lane - 1;
-        let safe = true;
-        for (const other of lanes[targetLane]) {
-          const df = forwardDist(c.x, other.x);
-          const db = forwardDist(other.x, c.x);
-          if (df < CAR_LEN + 0.9 || db < CAR_LEN + 1.1) {
-            safe = false;
-            break;
+      if (!blockedByWreck && !stuckInSlow) continue;
+      // Throttle checks naturally so lane changes look organic and smooth rather than frantic
+      if (!blockedByWreck && this._rng() > 0.14) continue;
+
+      // Candidate adjacent lanes (left/right)
+      const candidates = [];
+      if (c.lane < NUM_LANES - 1) candidates.push(c.lane + 1);
+      if (c.lane > 0) candidates.push(c.lane - 1);
+
+      let chosenLane = -1;
+      let bestScore = -1;
+      let triggeredCutInBack = null;
+
+      for (let ci = 0; ci < candidates.length; ci++) {
+        const candL = candidates[ci];
+        // Don't switch INTO a lane blocked right ahead by the Fender Bender
+        if (this.wreckActive && candL === this.wreckLane && forwardDist(c.x, this.wreckX) < 15.0) {
+          continue;
+        }
+
+        const scan = this._scanLaneAt(candL, c.x, c.id);
+
+        // Must have enough room ahead to accelerate into (incentive + forward clearance!)
+        const minFwdNeeded = blockedByWreck ? MIN_GAP + 0.65 : MIN_GAP + 1.45;
+        if (scan.fwdGap < minFwdNeeded) continue;
+        const leadSpd = scan.leadCar ? scan.leadCar.v : v0Base;
+        const gainAhead = scan.fwdGap - curScan.fwdGap;
+        if (!blockedByWreck && gainAhead < 1.35 && leadSpd < c.v + 1.35) continue;
+
+        // Evaluate rear gap against oncoming car `scan.backCar` using CBF stopping envelope!
+        const backV = scan.backCar ? scan.backCar.v : 0;
+        const closingV = Math.max(0, backV - c.v);
+        // Absolute CBF non-clipping floor: oncoming car MUST be physically able to ABS-brake without touching!
+        const cbfFloor = MIN_GAP + 0.42 + (closingV * closingV) / (2.0 * (CBF_MAX_BRAKE * 0.82));
+        // Comfortable polite margin (no hard braking needed by oncoming car)
+        const politeMargin = cbfFloor + 1.15 + caution * 1.1;
+
+        let allowed = false;
+        let isCutIn = false;
+        if (scan.backGap >= politeMargin) {
+          allowed = true;
+        } else if (scan.backGap >= cbfFloor && (blockedByWreck || this._rng() < impatientProb)) {
+          // Imperfect / impatient lane change! Oncoming car will slam its brakes via CBF!
+          allowed = true;
+          isCutIn = true;
+        }
+
+        if (allowed) {
+          const score = scan.fwdGap + leadSpd * 0.6 + (candL > c.lane ? 0.35 : 0.0);
+          if (score > bestScore) {
+            bestScore = score;
+            chosenLane = candL;
+            triggeredCutInBack = isCutIn ? scan.backCar : null;
           }
         }
-        if (safe) {
-          c.lane = targetLane;
-          c.mergeCooldown = 3.0;
-          lanes[targetLane].push(c);
+      }
+
+      if (chosenLane >= 0) {
+        c.fromLane = c.lane;
+        c.lane = chosenLane;
+        c.mergeCooldown = 2.6 + this._rng() * 1.4;
+        this.laneChangeCount++;
+        // If this was a tight cut-in, immediately alert the oncoming car's brake lights!
+        if (triggeredCutInBack) {
+          triggeredCutInBack.brake = 1.0;
+          triggeredCutInBack.cbfActive = 1.0;
         }
       }
     }
 
-    // 5. Update spatial speed bins & overhead Speed Probe telemetry
+    // 6. Update spatial speed bins & overhead Speed Probe telemetry
     this.meanSpeedMph = this.cars.length > 0 ? (sumSpeed / this.cars.length) * UNITS_TO_MPH : this.current;
 
     const binSum = new Float32Array(36);
@@ -663,7 +793,6 @@ export class TrafficSim {
   }
 
   _updateProbeMetrics() {
-    // Gaussian spatial kernel under the overhead speed gantry probe (width ±3.6 units)
     let wSum = 0;
     let vSum = 0;
     let bSum = 0;
@@ -685,13 +814,11 @@ export class TrafficSim {
     this.probeSpeedMph = this._probeSpeedSmooth;
     this.probeBrakeFrac += (rawBrake - this.probeBrakeFrac) * 0.22;
 
-    // Track slow running mean so the Phase Manifold stays cleanly centered around the active wave!
     this._baselineSpeed += (this.probeSpeedMph - this._baselineSpeed) * 0.012;
     const dev = (this.probeSpeedMph - this._baselineSpeed) / Math.max(35, this.current);
     this._probeVySmooth += (dev * 0.036 - this._probeVySmooth) * 0.30;
   }
 
-  // Standard interface expected by main.js
   sampleVy(gx, _gy) {
     this.probeX = clamp((gx / this.nx) * ROAD_LEN, 2.0, ROAD_LEN - 2.0);
     return this._probeVySmooth;

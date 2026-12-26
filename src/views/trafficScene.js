@@ -30,15 +30,16 @@ function sampleRampPose(s) {
   const mergeWorldX = simXToWorldX(MERGE_X);
   const lane0Z = laneToZ(0);
 
-  // Ramp enters from upper-center-right hillside and sweeps tangentially into Lane 0 (+X)
+  // Ramp sweeps tangentially into the parallel acceleration apron right outside Lane 0 (z = lane0Z - 1.14)
+  // matching the exact visualLane = -0.68 handoff with zero side-clipping while waiting to merge!
   const p0x = mergeWorldX - 18.0;
   const p0z = lane0Z - 16.5;
   const p1x = mergeWorldX - 13.5;
-  const p1z = lane0Z - 6.5;
-  const p2x = mergeWorldX - 7.0;
-  const p2z = lane0Z - 1.5;
+  const p1z = lane0Z - 6.8;
+  const p2x = mergeWorldX - 6.8;
+  const p2z = lane0Z - 1.95;
   const p3x = mergeWorldX;
-  const p3z = lane0Z - 0.15;
+  const p3z = lane0Z - 1.14;
 
   const u = 1 - t;
   const x = u * u * u * p0x + 3 * u * u * t * p1x + 3 * u * t * t * p2x + t * t * t * p3x;
@@ -180,17 +181,17 @@ export class TrafficScene {
 
   _initRendererAndCamera() {
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#c8c1a8');
-    // Gentle warm LA coastal-haze fog hides the periodic wrap edges smoothly!
-    this.scene.fog = new THREE.FogExp2('#c8c1a8', 0.0155);
+    this.scene.background = new THREE.Color('#d6d2c0');
+    // Crystal-clear California sunshine (gentle horizon fade only far beyond the entire 405!)
+    this.scene.fog = new THREE.Fog('#d6d2c0', 145, 340);
 
     const w = Math.max(300, this.container.clientWidth || window.innerWidth);
     const h = Math.max(240, this.container.clientHeight || window.innerHeight);
 
-    this.camera = new THREE.PerspectiveCamera(38, w / h, 0.5, 240);
-    // Wider helicopter aerial POV showing BOTH the red stop-and-go jam cluster AND wide-open
-    // empty free asphalt ahead of the shockwave front in the same frame!
-    this.camera.position.set(-1.0, 32.5, 36.0);
+    this.camera = new THREE.PerspectiveCamera(38, w / h, 0.5, 440);
+    // Crisp aerial helicopter POV showing both the stop-and-go jam and wide-open road ahead,
+    // with generous scroll zoom-out to inspect the entire 72-unit freeway at once!
+    this.camera.position.set(-1.5, 34.0, 38.0);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -201,17 +202,17 @@ export class TrafficScene {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = 1.04;
     this.container.appendChild(this.renderer.domElement);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.06;
-    this.controls.target.set(5.2, 0.0, -0.8);
-    this.controls.minDistance = 14;
-    this.controls.maxDistance = 68;
-    this.controls.maxPolarAngle = Math.PI * 0.44;
-    this.controls.minPolarAngle = 0.22;
+    this.controls.target.set(5.2, 0.0, -0.6);
+    this.controls.minDistance = 12;
+    this.controls.maxDistance = 142;
+    this.controls.maxPolarAngle = Math.PI * 0.45;
+    this.controls.minPolarAngle = 0.16;
     this.controls.update();
 
     this.controls.addEventListener('change', () => {
@@ -223,37 +224,37 @@ export class TrafficScene {
   }
 
   _initLighting() {
-    const hemi = new THREE.HemisphereLight('#fff4df', '#7c8369', 1.02);
+    const hemi = new THREE.HemisphereLight('#fff7e8', '#7c856b', 1.05);
     this.scene.add(hemi);
 
-    // Late-afternoon LA golden key sun angled gently across the Sepulveda Pass hills
-    const sun = new THREE.DirectionalLight('#ffe4b8', 1.65);
-    sun.position.set(26, 32, -16);
+    // Crisp sunlit late-afternoon California key light
+    const sun = new THREE.DirectionalLight('#ffebd0', 1.72);
+    sun.position.set(28, 36, -18);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.left = -42;
-    sun.shadow.camera.right = 42;
-    sun.shadow.camera.top = 28;
-    sun.shadow.camera.bottom = -28;
+    sun.shadow.camera.left = -46;
+    sun.shadow.camera.right = 46;
+    sun.shadow.camera.top = 30;
+    sun.shadow.camera.bottom = -30;
     sun.shadow.camera.near = 6;
-    sun.shadow.camera.far = 104;
+    sun.shadow.camera.far = 116;
     sun.shadow.bias = -0.0005;
     this.scene.add(sun);
 
-    const fill = new THREE.DirectionalLight('#b8d0e4', 0.45);
-    fill.position.set(-22, 14, 24);
+    const fill = new THREE.DirectionalLight('#bdd6ea', 0.48);
+    fill.position.set(-24, 16, 26);
     this.scene.add(fill);
   }
 
   _initTerrainAndFreeway() {
-    // 1. Warm faceted coastal-sage Sepulveda Pass hillside (rich low-poly flatShading lookdev!)
-    const terrainGeo = new THREE.PlaneGeometry(160, 110, 48, 32);
+    // 1. Expansive faceted coastal-sage Sepulveda Pass hillside (stays seamless even zoomed way out!)
+    const terrainGeo = new THREE.PlaneGeometry(280, 190, 56, 38);
     terrainGeo.rotateX(-Math.PI / 2);
     const pos = terrainGeo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
-    const cLow = new THREE.Color('#c2ba8a');
+    const cLow = new THREE.Color('#c4bc8e');
     const cMid = new THREE.Color('#b0b07a');
-    const cHigh = new THREE.Color('#8e9c68');
+    const cHigh = new THREE.Color('#8a9a66');
 
     for (let i = 0; i < pos.count; i++) {
       const vx = pos.getX(i);
@@ -268,14 +269,14 @@ export class TrafficScene {
       const flatFactor = Math.min(1.0, Math.min(roadClear / 5.5, rampClear / 4.5));
 
       const hill =
-        (Math.sin(vx * 0.12 + vz * 0.09) * 2.4 +
-          Math.cos(vx * 0.07 - vz * 0.14) * 2.1 +
-          Math.sin(vx * 0.24 + vz * 0.20) * 0.72) *
+        (Math.sin(vx * 0.095 + vz * 0.08) * 2.6 +
+          Math.cos(vx * 0.06 - vz * 0.12) * 2.3 +
+          Math.sin(vx * 0.21 + vz * 0.18) * 0.72) *
         flatFactor;
-      const y = -0.14 + Math.max(0, hill + flatFactor * 1.35);
+      const y = -0.14 + Math.max(0, hill + flatFactor * 1.45);
       pos.setY(i, y);
 
-      const tCol = Math.max(0, Math.min(1, y / 4.2));
+      const tCol = Math.max(0, Math.min(1, y / 4.5));
       const col = cLow.clone().lerp(tCol > 0.52 ? cHigh : cMid, Math.min(1, tCol * 1.45));
       colors[i * 3] = col.r;
       colors[i * 3 + 1] = col.g;
@@ -286,7 +287,7 @@ export class TrafficScene {
 
     const terrainMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.92,
+      roughness: 0.90,
       metalness: 0.0,
       flatShading: true,
     });
@@ -296,7 +297,7 @@ export class TrafficScene {
 
     // 2. Main 4-lane asphalt freeway deck
     const asphaltTex = makeAsphaltTexture();
-    const roadGeo = new THREE.PlaneGeometry(ROAD_LEN + 22, ROAD_W);
+    const roadGeo = new THREE.PlaneGeometry(ROAD_LEN + 26, ROAD_W);
     roadGeo.rotateX(-Math.PI / 2);
     const roadMat = new THREE.MeshStandardMaterial({
       map: asphaltTex,
@@ -383,11 +384,19 @@ export class TrafficScene {
     const zTop = -ROAD_W * 0.5 - 0.18;
     const zBot = ROAD_W * 0.5 + 0.18;
     const mergeGapLeft = simXToWorldX(MERGE_X) - 7.8;
-    const mergeGapRight = simXToWorldX(MERGE_X) + 1.8;
+    const mergeGapRight = simXToWorldX(MERGE_X) + 5.2;
 
-    addWallRun(-HALF_ROAD - 10, mergeGapLeft, zTop);
-    addWallRun(mergeGapRight, HALF_ROAD + 10, zTop);
-    addWallRun(-HALF_ROAD - 10, HALF_ROAD + 10, zBot);
+    // Paved acceleration apron strip along the merge opening so ramp cars glide onto Lane 0 cleanly
+    const apronGeo = new THREE.PlaneGeometry(7.6, 1.85);
+    apronGeo.rotateX(-Math.PI / 2);
+    const apron = new THREE.Mesh(apronGeo, rampMat);
+    apron.position.set(simXToWorldX(MERGE_X) + 1.6, 0.013, -ROAD_W * 0.5 - 0.52);
+    apron.receiveShadow = true;
+    this.scene.add(apron);
+
+    addWallRun(-HALF_ROAD - 13, mergeGapLeft, zTop);
+    addWallRun(mergeGapRight, HALF_ROAD + 13, zTop);
+    addWallRun(-HALF_ROAD - 13, HALF_ROAD + 13, zBot);
 
     // Yellow crash-attenuator drum right at the on-ramp merge nose (iconic 405 detail!)
     const drum = new THREE.Mesh(
@@ -646,61 +655,142 @@ export class TrafficScene {
   }
 
   _initProbeGantry() {
-    // Sleek overhead LA highway radar speed sensor gantry spanning all 4 lanes
+    // Iconic draggable Amber Speed Probe mounted on an architectural overhead freeway gantry
+    // Matches the glowing amber orb + concentric target rings from Worlds 1-4 so drag affordance is instant!
     this.probeGroup = new THREE.Group();
+    this._probeHovered = false;
 
     const steelMat = new THREE.MeshStandardMaterial({
-      color: '#d4d8dc',
+      color: '#46525c',
       roughness: 0.36,
       metalness: 0.52,
     });
-    const darkMat = new THREE.MeshStandardMaterial({
-      color: '#34414a',
-      roughness: 0.48,
+    const trimMat = new THREE.MeshStandardMaterial({
+      color: '#e6a03c',
+      emissive: '#c87018',
+      emissiveIntensity: 0.45,
+      roughness: 0.32,
       metalness: 0.35,
     });
 
-    const spanZ = ROAD_W + 1.35;
-    const postH = 3.2;
+    const spanZ = ROAD_W + 1.45;
+    const postH = 3.25;
 
-    const postL = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, postH, 10), steelMat);
+    const postL = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, postH, 10), steelMat);
     postL.position.set(0, postH * 0.5, -spanZ * 0.5);
     postL.castShadow = true;
 
-    const postR = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, postH, 10), steelMat);
+    const postR = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, postH, 10), steelMat);
     postR.position.set(0, postH * 0.5, spanZ * 0.5);
     postR.castShadow = true;
 
-    const beam = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, spanZ + 0.3), steelMat);
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.24, spanZ + 0.34), steelMat);
     beam.position.set(0, postH - 0.14, 0);
     beam.castShadow = true;
 
-    // Amber sensor pod mounted at gantry center
-    const pod = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.32, 1.35), darkMat);
-    pod.position.set(0, postH - 0.12, 0);
+    // Warm golden trim rail along the top of the gantry beam
+    const topTrim = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.08, spanZ + 0.36), trimMat);
+    topTrim.position.set(0, postH + 0.02, 0);
+
+    // Bold Luminous Amber Probe Orb + Concentric Target Rings floating prominently at gantry center!
+    this.probeOrbGroup = new THREE.Group();
+    this.probeOrbGroup.position.set(0, postH + 0.62, 0);
 
     this.probeLightMat = new THREE.MeshStandardMaterial({
-      color: '#e59a38',
-      emissive: '#d87b22',
-      emissiveIntensity: 0.85,
-      roughness: 0.25,
+      color: '#f5a638',
+      emissive: '#e67d1e',
+      emissiveIntensity: 1.05,
+      roughness: 0.20,
+      metalness: 0.08,
     });
-    const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 14), this.probeLightMat);
-    beacon.position.set(0, postH + 0.24, 0);
+    const orb = new THREE.Mesh(new THREE.SphereGeometry(0.54, 24, 18), this.probeLightMat);
+    orb.castShadow = true;
 
-    // Translucent scan stripe directly across the asphalt beneath the sensor gantry
-    this.probeScanMat = new THREE.MeshBasicMaterial({
-      color: '#f2a440',
+    // Soft glowing sprite halo around the amber probe orb
+    const haloCanvas = document.createElement('canvas');
+    haloCanvas.width = 96;
+    haloCanvas.height = 96;
+    const hCtx = haloCanvas.getContext('2d');
+    const hGrad = hCtx.createRadialGradient(48, 48, 6, 48, 48, 46);
+    hGrad.addColorStop(0.0, 'rgba(255, 196, 88, 0.85)');
+    hGrad.addColorStop(0.45, 'rgba(244, 146, 44, 0.32)');
+    hGrad.addColorStop(1.0, 'rgba(244, 146, 44, 0.0)');
+    hCtx.fillStyle = hGrad;
+    hCtx.fillRect(0, 0, 96, 96);
+    this.probeHaloMat = new THREE.SpriteMaterial({
+      map: new THREE.CanvasTexture(haloCanvas),
       transparent: true,
-      opacity: 0.26,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const haloSprite = new THREE.Sprite(this.probeHaloMat);
+    haloSprite.scale.set(3.2, 3.2, 1);
+
+    // Inner + outer horizontal concentric amber target rings around the orb
+    this.probeRingInnerMat = new THREE.MeshBasicMaterial({
+      color: '#ffbe52',
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ringInner = new THREE.Mesh(new THREE.RingGeometry(0.76, 0.92, 36), this.probeRingInnerMat);
+    ringInner.rotation.x = -Math.PI / 2;
+
+    this.probeRingOuterMat = new THREE.MeshBasicMaterial({
+      color: '#f5a038',
+      transparent: true,
+      opacity: 0.65,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.probeRingOuter = new THREE.Mesh(new THREE.RingGeometry(1.12, 1.26, 36), this.probeRingOuterMat);
+    this.probeRingOuter.rotation.x = -Math.PI / 2;
+
+    // Twin Left/Right glowing drag chevron cones flanking the orb (◀  ●  ▶)
+    const arrowGeo = new THREE.ConeGeometry(0.24, 0.54, 12);
+    const arrowMat = new THREE.MeshBasicMaterial({ color: '#ffca64' });
+    const arrowLeft = new THREE.Mesh(arrowGeo, arrowMat);
+    arrowLeft.rotation.z = Math.PI * 0.5;
+    arrowLeft.position.set(-1.58, 0, 0);
+    const arrowRight = new THREE.Mesh(arrowGeo, arrowMat);
+    arrowRight.rotation.z = -Math.PI * 0.5;
+    arrowRight.position.set(1.58, 0, 0);
+
+    this.probeOrbGroup.add(orb, haloSprite, ringInner, this.probeRingOuter, arrowLeft, arrowRight);
+
+    // Subtle glowing amber laser scan curtain dropping from gantry down to the asphalt
+    this.probeCurtainMat = new THREE.MeshBasicMaterial({
+      color: '#f5aa3c',
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const curtain = new THREE.Mesh(new THREE.PlaneGeometry(ROAD_W - 0.2, postH - 0.2), this.probeCurtainMat);
+    curtain.rotation.y = Math.PI * 0.5;
+    curtain.position.set(0, (postH - 0.2) * 0.5, 0);
+
+    // Crisp luminous amber scan stripe across all 4 asphalt lanes
+    this.probeScanMat = new THREE.MeshBasicMaterial({
+      color: '#ffb040',
+      transparent: true,
+      opacity: 0.42,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    const scanStripe = new THREE.Mesh(new THREE.PlaneGeometry(0.85, ROAD_W - 0.3), this.probeScanMat);
+    const scanStripe = new THREE.Mesh(new THREE.PlaneGeometry(1.15, ROAD_W - 0.2), this.probeScanMat);
     scanStripe.rotation.x = -Math.PI / 2;
-    scanStripe.position.set(0, 0.032, 0);
+    scanStripe.position.set(0, 0.036, 0);
 
-    this.probeGroup.add(postL, postR, beam, pod, beacon, scanStripe);
+    // Generous invisible 3D raycast grab box covering the orb, arrows, gantry & scan strip!
+    this.probeHitMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(3.8, postH + 2.2, spanZ + 1.2),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    this.probeHitMesh.position.set(0, (postH + 2.0) * 0.5, 0);
+
+    this.probeGroup.add(postL, postR, beam, topTrim, this.probeOrbGroup, curtain, scanStripe, this.probeHitMesh);
     this.scene.add(this.probeGroup);
     this._syncProbePosition();
   }
@@ -762,19 +852,23 @@ export class TrafficScene {
     };
 
     const pickDragHandle = (pt) => {
+      // 1. Direct 3D raycast against the overhead glowing amber Probe orb & gantry box!
+      if (this.probeHitMesh && this._raycaster.intersectObject(this.probeHitMesh, false).length > 0) {
+        return 'probe';
+      }
       if (!pt) return null;
       const probeWorldX = simXToWorldX((this.probeGx / this.sim.nx) * ROAD_LEN);
-      if (Math.abs(pt.x - probeWorldX) < 2.2 && Math.abs(pt.z) < ROAD_W * 0.65) {
+      if (Math.abs(pt.x - probeWorldX) < 3.0 && Math.abs(pt.z) < ROAD_W * 0.78) {
         return 'probe';
       }
       if (this.sim.wreckActive) {
         const wx = simXToWorldX(this.sim.wreckX);
         const wz = laneToZ(this.sim.wreckLane);
-        if (Math.hypot(pt.x - wx, pt.z - wz) < 2.4) return 'wreck';
+        if (Math.hypot(pt.x - wx, pt.z - wz) < 2.6) return 'wreck';
       }
       if (this.sim.glareOn) {
         const gx = simXToWorldX(this.sim.glareX);
-        if (Math.abs(pt.x - gx) < 3.0 && Math.abs(pt.z) < ROAD_W * 0.85) return 'glare';
+        if (Math.abs(pt.x - gx) < 3.2 && Math.abs(pt.z) < ROAD_W * 0.90) return 'glare';
       }
       return null;
     };
@@ -794,7 +888,7 @@ export class TrafficScene {
     this._onPointerMove = (ev) => {
       const pt = getHitOnRoad(ev);
       if (this._dragTarget && pt) {
-        const clampedX = Math.max(-28, Math.min(28, pt.x));
+        const clampedX = Math.max(-32, Math.min(32, pt.x));
         if (this._dragTarget === 'probe') {
           this.probeGx = ((clampedX + HALF_ROAD) / ROAD_LEN) * this.sim.nx;
           this._syncProbePosition();
@@ -811,6 +905,7 @@ export class TrafficScene {
         this._dirty = true;
       } else {
         const hover = pickDragHandle(pt);
+        this._probeHovered = hover === 'probe';
         this.container.classList.toggle('is-probe-hover', Boolean(hover));
       }
     };
@@ -994,12 +1089,28 @@ export class TrafficScene {
     if (this.carBrakeBars.instanceColor) this.carBrakeBars.instanceColor.needsUpdate = true;
     if (this.carBrakeGlows.instanceColor) this.carBrakeGlows.instanceColor.needsUpdate = true;
 
-    // Update Probe gantry color smoothly (calm golden amber in free flow -> crimson-amber inside jam!)
+    // Update Probe orb, pulsing concentric amber rings & scan curtain (unmistakably draggable!)
     const jamRatio = Math.max(0, Math.min(1, 1.0 - this.sim.probeSpeedMph / Math.max(40, this.sim.current)));
-    this.probeLightMat.color.setHSL(0.095 - jamRatio * 0.085, 0.82, 0.56);
-    this.probeLightMat.emissive.setHSL(0.085 - jamRatio * 0.075, 0.88, 0.44);
-    this.probeScanMat.color.setHSL(0.095 - jamRatio * 0.085, 0.86, 0.54);
-    this.probeScanMat.opacity = 0.22 + jamRatio * 0.24;
+    const hue = 0.095 - jamRatio * 0.075;
+    this.probeLightMat.color.setHSL(hue, 0.88, 0.58);
+    this.probeLightMat.emissive.setHSL(hue, 0.92, 0.46);
+    this.probeScanMat.color.setHSL(hue, 0.90, 0.56);
+    this.probeScanMat.opacity = 0.34 + jamRatio * 0.24;
+    if (this.probeCurtainMat) {
+      this.probeCurtainMat.color.setHSL(hue, 0.86, 0.56);
+      this.probeCurtainMat.opacity = (this._probeHovered || this._dragTarget === 'probe') ? 0.26 : 0.14;
+    }
+    if (this.probeRingOuter) {
+      const pulse = (this._time * 0.85) % 1.0;
+      const rSc = 0.95 + pulse * 0.48;
+      this.probeRingOuter.scale.set(rSc, rSc, 1);
+      this.probeRingOuterMat.opacity = (1.0 - pulse) * 0.72;
+    }
+    if (this.probeOrbGroup) {
+      const targetScale = this._dragTarget === 'probe' ? 1.24 : this._probeHovered ? 1.15 : 1.0;
+      const curScale = this.probeOrbGroup.scale.x + (targetScale - this.probeOrbGroup.scale.x) * 0.18;
+      this.probeOrbGroup.scale.setScalar(curScale);
+    }
 
     // Detect sharpest discharge boundary (stopped jam behind -> free asphalt ahead!) for soft crimson shimmer
     const bins = this.sim.speedBins;
