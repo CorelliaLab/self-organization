@@ -12,6 +12,7 @@
 
 export const ROAD_LEN = 72.0;        // Periodic freeway loop length (world units)
 export const NUM_LANES = 4;          // Lanes 0 (top/outer merge lane) .. 3 (inner fast lane)
+export const LANE_W = 1.68;          // World width of one lane (shared with TrafficScene)
 export const CAR_LEN = 1.66;         // Longitudinal safety envelope (> max visual van 1.63 -> zero clip!)
 export const MIN_GAP = 0.38;         // Minimum guaranteed bumper-to-bumper air gap at dead stop
 export const MERGE_X = 43.0;         // Longitudinal x where curved on-ramp joins Lane 0 (world x = +7)
@@ -19,6 +20,7 @@ export const RAMP_LEN = 22.0;        // Travel distance along curved on-ramp
 const HIST_LEN = 72;                 // Reaction-delay ring buffer (~2.0s at dt=0.028s)
 const CBF_MAX_BRAKE = 24.0;          // Emergency ABS braking capability for CBF safety shield
 const LAT_ENV = 0.78;                // Continuous lateral lane-overlap envelope (cars width ~0.78 / laneW 1.68)
+const MAX_STEER_TAN = 0.42;          // Max Ackermann lane-change slope |vz / vx| <= 0.42 (~22.8° max heading!)
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -114,6 +116,7 @@ export class TrafficSim {
       lane,
       fromLane: lane,
       visualLane: lane,
+      yaw: 0,             // True nonholonomic kinematic heading angle (rad)
       x: wrapX(x),
       v: speed,
       a: 0,
@@ -446,32 +449,33 @@ export class TrafficSim {
         const backV = scan0.backCar ? scan0.backCar.v : 0;
         const mergedV =
           zipperSkill < 0.40
-            ? Math.max(1.4, Math.min(v0Base * 0.52, scan0.leadCar ? scan0.leadCar.v * 0.85 : v0Base * 0.5))
+            ? Math.max(2.1, Math.min(v0Base * 0.54, scan0.leadCar ? scan0.leadCar.v * 0.88 : v0Base * 0.54))
             : scan0.backCar
-              ? clamp(scan0.backCar.v * 0.94, 1.8, v0Base * 0.92)
+              ? clamp(scan0.backCar.v * 0.94, 2.2, v0Base * 0.92)
               : v0Base * 0.82;
 
         // CBF-verified merge safety: even a rude Bad-Merge cut-in guarantees backCar's CBF
-        // can slam on its brakes and stop WITHOUT clipping!
+        // can slam on its brakes and stop WITHOUT clipping, AND has forward room to roll onto Lane 0!
         const closingV = Math.max(0, backV - mergedV);
         const cbfStopMargin = MIN_GAP + 0.38 + (closingV * closingV) / (2.0 * (CBF_MAX_BRAKE * 0.85));
-        const politeFwd = MIN_GAP + 0.75 + zipperSkill * 0.85;
+        const politeFwd = MIN_GAP + 1.05 + zipperSkill * 0.85;
         const politeBack = cbfStopMargin + 0.45 + zipperSkill * 0.95;
 
         const canMergeSmooth = scan0.fwdGap >= politeFwd && scan0.backGap >= politeBack;
         // Aggressive non-zipper cut-in: squeezes tightly ahead of backCar (forcing CBF brake slam!),
-        // while still respecting cbfStopMargin so ZERO clipping occurs!
+        // while still requiring forward runway so it drives diagonally forward onto Lane 0!
         const canCutInSafe =
           zipperSkill < 0.45 &&
           distToNose < 1.35 &&
           rc.waiting > 0.25 &&
-          scan0.fwdGap >= MIN_GAP + 0.35 &&
+          scan0.fwdGap >= MIN_GAP + 0.85 &&
           scan0.backGap >= cbfStopMargin;
 
         if (distToNose < 1.45 && (canMergeSmooth || canCutInSafe)) {
           const newCar = this._makeCar(0, wrapX(MERGE_X + 0.2), mergedV, rc.colorIdx, rc.typeIdx);
           newCar.fromLane = 0;
-          newCar.visualLane = -0.68; // Smoothly enters Lane 0 from the ramp!
+          newCar.visualLane = -0.68; // Smoothly drives forward-diagonally from apron into Lane 0!
+          newCar.yaw = -0.16;
           newCar.mergeCooldown = 2.2;
           newCar.gapHist.fill(Math.max(0.8, scan0.fwdGap));
           this.cars.push(newCar);
@@ -635,22 +639,39 @@ export class TrafficSim {
       if (cbf.triggered) this.cbfInterventions++;
     }
 
-    // 3. Integrate velocities, positions, continuous visualLane, and vivid brake lights
+    // 3. Integrate velocities, nonholonomic Ackermann forward-coupled lane changes, & vivid brake lights
     let sumSpeed = 0;
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
+      c._prevX = c.x;
+      c._prevVisualLane = c.visualLane;
       c.v = clamp(c.v + c.a * dt, 0.0, v0Base * 1.14);
-      c.x = wrapX(c.x + c.v * dt);
 
-      // Smooth realistic lateral lane-change trajectory (~0.65s maneuver)
+      // Nonholonomic Ackermann car kinematics:
+      // A car CANNOT slide sideways! Lateral speed is strictly bounded by forward speed:
+      // |v_lat| <= c.v * MAX_STEER_TAN (~22.8° max diagonal steering angle!).
       const laneDiff = c.lane - c.visualLane;
-      if (Math.abs(laneDiff) > 0.008) {
-        const stepLat = clamp(laneDiff * 4.2, -2.4, 2.4) * dt;
-        c.visualLane = Math.abs(stepLat) >= Math.abs(laneDiff) ? c.lane : c.visualLane + stepLat;
-      } else {
+      let latWorld = 0.0;
+      if (Math.abs(laneDiff) > 0.006) {
+        const maxLatWorld = c.v * MAX_STEER_TAN;
+        const desLatWorld = laneDiff * LANE_W * 3.4;
+        latWorld = clamp(desLatWorld, -maxLatWorld, maxLatWorld);
+        const stepLane = (latWorld / LANE_W) * dt;
+        if (Math.abs(stepLane) >= Math.abs(laneDiff) && c.v > 0.05) {
+          c.visualLane = c.lane;
+          c.fromLane = c.lane;
+          latWorld = (laneDiff * LANE_W) / dt;
+        } else {
+          c.visualLane += stepLane;
+        }
+      } else if (c.v > 0.05) {
         c.visualLane = c.lane;
         c.fromLane = c.lane;
       }
+
+      // Advance forward along the road strictly conserving total speed along the diagonal path
+      const fwdWorld = Math.sqrt(Math.max(0.0, c.v * c.v - latWorld * latWorld));
+      c.x = wrapX(c.x + fwdWorld * dt);
 
       if (c.mergeCooldown > 0) c.mergeCooldown -= dt;
 
@@ -669,7 +690,6 @@ export class TrafficSim {
     }
 
     // 4. Hard 2D Non-Overlap Invariant Pass across ALL pairs sharing lateral envelope (guarantees ZERO clipping!)
-    //    Runs 2 short relaxation sweeps in reverse-leader order per lane cluster so stopped queues never compress.
     for (let sweep = 0; sweep < 2; sweep++) {
       for (let i = 0; i < this.cars.length; i++) {
         const c = this.cars[i];
@@ -687,27 +707,54 @@ export class TrafficSim {
       }
     }
 
+    // 4b. Post-constraint Nonholonomic Heading & Lateral Invariant:
+    //     Guarantees net |dz| <= max(0, net_dx) * MAX_STEER_TAN even if emergency separation braked a car!
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      let netDx = c.x - c._prevX;
+      if (netDx < -ROAD_LEN * 0.5) netDx += ROAD_LEN;
+      if (netDx > ROAD_LEN * 0.5) netDx -= ROAD_LEN;
+      const fwdDx = Math.max(0.0, netDx);
+      const maxDz = fwdDx * MAX_STEER_TAN;
+      const rawDz = (c.visualLane - c._prevVisualLane) * LANE_W;
+      const clampedDz = clamp(rawDz, -maxDz, maxDz);
+      c.visualLane = c._prevVisualLane + clampedDz / LANE_W;
+      if (Math.abs(c.visualLane - c.lane) < 0.004) {
+        c.fromLane = c.lane;
+      }
+
+      if (fwdDx > 0.004) {
+        const targetYaw = clamp(Math.atan2(-clampedDz, fwdDx), -0.44, 0.44);
+        c.yaw += (targetYaw - c.yaw) * 0.32;
+      }
+    }
+
     // 5. Full 4-Lane MOBIL Opportunistic Lane-Changing (with Occasional Impatient Cut-Ins!)
-    //    If a car in a jam or merge backup sees open faster space to its left or right, it changes lanes.
-    //    If it misjudges an oncoming faster car, the oncoming car's CBF immediately slams on its brakes!
+    //    Strictly requires forward motion OR open forward runway so cars only steer diagonally forward!
     const impatientProb = 0.05 + (1.0 - caution) * 0.14;
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
-      // Do not initiate a new lane change while already mid-maneuver or on cooldown
       if (c.mergeCooldown > 0 || Math.abs(c.visualLane - c.lane) > 0.08) continue;
 
       const curScan = this._scanLaneAt(c.lane, c.x, c.id);
-      const blockedByWreck =
-        this.wreckActive &&
-        c.lane === this.wreckLane &&
-        forwardDist(c.x, this.wreckX) < 14.0;
+      const dWreckAhead =
+        this.wreckActive && c.lane === this.wreckLane ? forwardDist(c.x, this.wreckX) - (CAR_LEN + 0.95) : 999;
+      const blockedByWreck = dWreckAhead < 18.0;
+      const effCurFwd = Math.min(curScan.fwdGap, dWreckAhead);
+
+      // Nonholonomic runway check: never try to pull out while boxed dead-stopped bumper-to-bumper!
+      // Must either be rolling forward (>= ~9 mph) OR have genuine open runway ahead to accelerate out!
+      const hasForwardRunway = blockedByWreck
+        ? c.v >= 0.85 || effCurFwd >= 0.90
+        : c.v >= 1.25 || effCurFwd >= 1.15;
+      if (!hasForwardRunway) continue;
+
       const stuckInSlow =
         c.v < v0Base * 0.72 &&
-        (curScan.fwdGap < 4.8 || (curScan.leadCar && curScan.leadCar.v < c.v + 0.8));
+        (curScan.fwdGap < 5.2 || (curScan.leadCar && curScan.leadCar.v < c.v + 0.8));
 
       if (!blockedByWreck && !stuckInSlow) continue;
-      // Throttle checks naturally so lane changes look organic and smooth rather than frantic
-      if (!blockedByWreck && this._rng() > 0.14) continue;
+      if (!blockedByWreck && this._rng() > 0.16) continue;
 
       // Candidate adjacent lanes (left/right)
       const candidates = [];
@@ -720,15 +767,14 @@ export class TrafficSim {
 
       for (let ci = 0; ci < candidates.length; ci++) {
         const candL = candidates[ci];
-        // Don't switch INTO a lane blocked right ahead by the Fender Bender
-        if (this.wreckActive && candL === this.wreckLane && forwardDist(c.x, this.wreckX) < 15.0) {
+        if (this.wreckActive && candL === this.wreckLane && forwardDist(c.x, this.wreckX) < 16.0) {
           continue;
         }
 
         const scan = this._scanLaneAt(candL, c.x, c.id);
 
-        // Must have enough room ahead to accelerate into (incentive + forward clearance!)
-        const minFwdNeeded = blockedByWreck ? MIN_GAP + 0.65 : MIN_GAP + 1.45;
+        // Must have enough forward room in the target lane to accelerate forward into!
+        const minFwdNeeded = blockedByWreck ? MIN_GAP + 1.15 : MIN_GAP + 1.85;
         if (scan.fwdGap < minFwdNeeded) continue;
         const leadSpd = scan.leadCar ? scan.leadCar.v : v0Base;
         const gainAhead = scan.fwdGap - curScan.fwdGap;

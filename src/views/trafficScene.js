@@ -1061,8 +1061,7 @@ export class TrafficScene {
       const c = cars[i];
       const wx = simXToWorldX(c.x);
       const wz = laneToZ(c.visualLane);
-      const yaw = (c.visualLane - c.lane) * 0.32;
-      placeVehicle(wx, wz, yaw, c.brake, c.colorIdx, c.typeIdx);
+      placeVehicle(wx, wz, c.yaw || 0, c.brake, c.colorIdx, c.typeIdx);
     }
 
     for (let i = 0; i < rampCars.length; i++) {
