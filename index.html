@@ -2,13 +2,13 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="shortcut icon" href="/favicon.svg" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="shortcut icon" href="./favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Self-Organization — Emergent Flow &amp; Phase Manifolds</title>
     <meta
       name="description"
-      content="An interactive 3D sunlit woodland stream simulation exploring self-organization, emergent eddies, and dynamical attractors across laminar, periodic, quasi-periodic, and chaotic regimes."
+      content="An interactive multi-world 3D self-organization exhibit connecting woodland stream dynamics and living city growth onto the same phase-space manifold."
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -18,26 +18,71 @@
     />
   </head>
   <body>
-    <main id="app" class="viewport">
-      <!-- Primary 3D Sunlit Woodland Stream Canvas -->
-      <div id="scene-container" class="scene-container" aria-label="Interactive 3D woodland stream and rudder simulation"></div>
+    <main id="app" class="viewport" data-world="stream">
+      <!-- Primary 3D Interactive World Canvas -->
+      <div
+        id="scene-container"
+        class="scene-container"
+        aria-label="Interactive 3D woodland stream and rudder simulation"
+      ></div>
 
       <!-- Quiet Editorial Header (Top Left) -->
       <header class="header-overlay">
         <h1 class="title">Self-Organization</h1>
-        <p class="subtitle">Coupled rudders in a woodland stream</p>
+        <p id="world-subtitle" class="subtitle">Coupled rudders in a woodland stream</p>
         <p id="interaction-hint" class="interaction-hint">
           Drag scene to orbit · Drag amber probe or mossy rock
         </p>
       </header>
 
+      <!-- Quiet Unified World Switcher Pill (Top Center) -->
+      <nav class="world-switcher" aria-label="Choose simulation world">
+        <button
+          type="button"
+          id="world-btn-stream"
+          class="world-tab is-active"
+          data-world="stream"
+          aria-pressed="true"
+        >
+          <span class="world-dot world-dot--stream" aria-hidden="true"></span>
+          Woodland Stream
+        </button>
+        <button
+          type="button"
+          id="world-btn-city"
+          class="world-tab"
+          data-world="city"
+          aria-pressed="false"
+        >
+          <span class="world-dot world-dot--city" aria-hidden="true"></span>
+          Living City
+        </button>
+      </nav>
+
       <!-- Right Column: Crisp Frosted Glass Analytical Cards -->
       <aside class="analytics-rail" aria-label="Sensor and phase space views">
         <!-- Top Right: 2D Probe Time Series -->
-        <section class="glass-card panel-trace" aria-label="2D probe current waveform">
-          <div class="panel-header">
-            <span class="panel-label">Probe · Lateral Current</span>
-            <span id="trace-reading" class="panel-value"> 0.00</span>
+        <section class="glass-card panel-trace" aria-label="2D sensor waveform">
+          <div class="panel-header panel-header--trace">
+            <div class="panel-header-left">
+              <span id="trace-label" class="panel-label">Probe · Lateral Current</span>
+              <span id="trace-calendar" class="panel-calendar" hidden>1820 · Jan</span>
+            </div>
+            <div class="panel-header-right">
+              <div
+                id="trace-mode-toggle"
+                class="trace-toggle"
+                role="group"
+                aria-label="Graph view mode"
+                hidden
+              >
+                <button type="button" class="trace-toggle-btn" data-mode="flow">Flow</button>
+                <button type="button" class="trace-toggle-btn is-active" data-mode="popcap">
+                  Pop / Cap
+                </button>
+              </div>
+              <span id="trace-reading" class="panel-value"> 0.00</span>
+            </div>
           </div>
           <div class="canvas-wrap">
             <canvas id="trace-canvas"></canvas>
@@ -72,6 +117,18 @@
                 Chaotic
               </button>
             </div>
+
+            <label
+              id="pace-control"
+              class="pace-control"
+              for="slider-pace"
+              hidden
+              title="Historical pace: 1.0× completes 1820–1950 in ~45s; ⅛× runs 8× slower"
+            >
+              <span class="pace-label">Pace</span>
+              <input id="slider-pace" type="range" min="0.125" max="1.000" step="0.025" value="1.000" />
+              <span id="val-pace" class="pace-val">1.0×</span>
+            </label>
 
             <div class="action-group">
               <button
@@ -113,7 +170,7 @@
           <div class="sliders-row">
             <label class="slider-control" for="slider-count">
               <span class="slider-meta">
-                <span class="slider-name">Rudders</span>
+                <span id="label-count" class="slider-name">Rudders</span>
                 <span id="val-count" class="slider-val">3 × 3</span>
               </span>
               <input id="slider-count" type="range" min="1" max="10" step="1" value="3" />
@@ -121,7 +178,7 @@
 
             <label id="control-spacing" class="slider-control" for="slider-spacing">
               <span class="slider-meta">
-                <span class="slider-name">Spacing</span>
+                <span id="label-spacing" class="slider-name">Spacing</span>
                 <span id="val-spacing" class="slider-val">1.00×</span>
               </span>
               <input id="slider-spacing" type="range" min="0.55" max="2.40" step="0.05" value="1.00" />
@@ -129,7 +186,7 @@
 
             <label class="slider-control" for="slider-size">
               <span class="slider-meta">
-                <span class="slider-name">Size</span>
+                <span id="label-size" class="slider-name">Size</span>
                 <span id="val-size" class="slider-val">0.82</span>
               </span>
               <input id="slider-size" type="range" min="0.15" max="1.00" step="0.01" value="0.82" />
@@ -137,7 +194,7 @@
 
             <label class="slider-control" for="slider-stiffness">
               <span class="slider-meta">
-                <span class="slider-name">Stiffness</span>
+                <span id="label-stiffness" class="slider-name">Stiffness</span>
                 <span id="val-stiffness" class="slider-val">0.80</span>
               </span>
               <input id="slider-stiffness" type="range" min="0.00" max="1.00" step="0.01" value="0.80" />
@@ -145,7 +202,7 @@
 
             <label class="slider-control" for="slider-current">
               <span class="slider-meta">
-                <span class="slider-name">Current</span>
+                <span id="label-current" class="slider-name">Current</span>
                 <span id="val-current" class="slider-val">0.72</span>
               </span>
               <input id="slider-current" type="range" min="0.20" max="1.00" step="0.01" value="0.72" />
@@ -153,7 +210,7 @@
 
             <label class="slider-control" for="slider-angle">
               <span class="slider-meta">
-                <span class="slider-name">Flow Angle</span>
+                <span id="label-angle" class="slider-name">Flow Angle</span>
                 <span id="val-angle" class="slider-val">0°</span>
               </span>
               <input id="slider-angle" type="range" min="-28" max="28" step="1" value="0" />

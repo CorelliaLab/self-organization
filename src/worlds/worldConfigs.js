@@ -1,0 +1,221 @@
+import { FluidRudderSim } from '../sim/fluidRudderSim.js';
+import { CityGrowthSim } from '../sim/cityGrowthSim.js';
+import { PRESETS as STREAM_PRESETS } from '../sim/presets.js';
+import { OceanScene } from '../views/oceanScene.js';
+import { CityScene } from '../views/cityScene.js';
+
+// Unified Multi-Demo World Registry
+// -----------------------------------------------------------------------------
+// Connects distinct physical/social worlds onto the exact same 2D sensor trace
+// and 3D Phase Manifold so audiences experience universal self-organization directly.
+
+const CITY_PRESETS = {
+  laminar: {
+    label: 'Frontier Town',
+    gridCount: 1,        // 1 narrow timber bridge
+    rudderSpacing: 2.0,  // 2 lanes
+    rudderSize: 2,       // 2 harbor docks
+    stiffness: 3.0,      // 3 yr Build Lag
+    current: 12.0,       // 12 yr Decay Lag
+    flowAngle: 0.30,     // Low congestion -> serene Fixed Point harbor town
+    probeXFrac: 0.37,
+    probeYFrac: 0.50,
+    seedSwirl: false,
+    warmupSteps: 0,      // Start fresh at Year 1820 green island + tiny outpost
+    preSampleFrames: 0,
+  },
+  periodic: {
+    label: 'Boom–Bust',
+    gridCount: 1,        // 1 wide main bridge
+    rudderSpacing: 5.0,  // 5 lanes -> strong commuter & commerce flow
+    rudderSize: 6,       // 6 harbor docks & steady cargo fleet
+    stiffness: 5.0,      // 5 yr Build Lag -> authentic ~18-yr Kuznets Hopf cycle!
+    current: 10.0,       // 10 yr Glaeser-Gyourko Decay Lag
+    flowAngle: 0.78,     // Strong rent & crowding back-pressure
+    probeXFrac: 0.38,
+    probeYFrac: 0.50,
+    seedSwirl: false,
+    warmupSteps: 0,
+    preSampleFrames: 0,
+  },
+  quasi: {
+    label: 'Twin Crossings',
+    gridCount: 2,        // 2 bridges (Brooklyn + Williamsburg crossings!)
+    rudderSpacing: 5.0,  // 5 lanes each
+    rudderSize: 6,       // 6 harbor docks
+    stiffness: 4.5,      // 4.5 yr Build Lag
+    current: 9.0,        // 9 yr Decay Lag
+    flowAngle: 0.76,     // Coupled twin-bridge cycles -> Quasi-Periodic torus!
+    probeXFrac: 0.45,
+    probeYFrac: 0.50,
+    seedSwirl: false,
+    warmupSteps: 0,
+    preSampleFrames: 0,
+  },
+  chaotic: {
+    label: 'Speculative',
+    gridCount: 3,        // 3 wide bridges + 8 docks -> fierce multi-bridge boom/bust churn
+    rudderSpacing: 6.0,  // 6 lanes
+    rudderSize: 8,       // 8 harbor docks
+    stiffness: 1.2,      // Fast speculative building
+    current: 3.5,        // Rapid urban turnover
+    flowAngle: 0.92,     // Severe congestion shocks -> Chaotic attractor!
+    probeXFrac: 0.49,
+    probeYFrac: 0.50,
+    seedSwirl: false,
+    warmupSteps: 0,
+    preSampleFrames: 0,
+  },
+};
+
+export const WORLD_ORDER = ['stream', 'city'];
+
+export const WORLDS = {
+  stream: {
+    id: 'stream',
+    navLabel: 'Woodland Stream',
+    subtitle: 'Coupled rudders in a woodland stream',
+    hint: 'Drag scene to orbit · Drag amber probe or mossy rock',
+    ariaScene: 'Interactive 3D woodland stream and rudder simulation',
+    traceLabel: 'Probe · Lateral Current',
+    barrierPlaceLabel: 'Place Rock',
+    barrierParkLabel: 'Park Rock',
+    barrierTitle: 'Place or remove the upstream mossy boulder to bend the stream',
+    disturbLabel: 'Disturb',
+    disturbTitle: 'Send a gentle ripple disturbance through the current',
+    resetLabel: 'Reset Trail',
+    resetTitle: 'Clear the manifold trail and trace history',
+    resetClearsWorld: false,
+    showTimeline: false,
+    hasPopCapToggle: false,
+    defaultTraceMode: 'flow',
+    hasPaceControl: false,
+    muteSpacingWhenSingle: true,
+    stepsPerFrame: 5,
+    sliderConfig: {
+      count: { label: 'Rudders', min: 1, max: 10, step: 1, format: (v) => (v === 1 ? '1' : `${v} × ${v}`) },
+      spacing: { label: 'Spacing', min: 0.55, max: 2.40, step: 0.05, format: (v) => `${v.toFixed(2)}×` },
+      size: { label: 'Size', min: 0.15, max: 1.00, step: 0.01, format: (v) => v.toFixed(2) },
+      stiffness: { label: 'Stiffness', min: 0.00, max: 1.00, step: 0.01, format: (v) => v.toFixed(2) },
+      current: { label: 'Current', min: 0.20, max: 1.00, step: 0.01, format: (v) => v.toFixed(2) },
+      angle: {
+        label: 'Flow Angle',
+        min: -28,
+        max: 28,
+        step: 1,
+        isDegrees: true,
+        format: (deg) => (deg > 0 ? `+${Math.round(deg)}°` : `${Math.round(deg)}°`),
+      },
+    },
+    presets: STREAM_PRESETS,
+    defaultPreset: 'periodic',
+    isBarrierActive: (sim) => sim.rockY > 8.5 && sim.rockY < sim.ny - 9.5,
+    parkBarrier: (sim) => sim.setRockPos(28, 5),
+    toggleBarrier: (sim, scene) => {
+      const active = sim.rockY > 8.5 && sim.rockY < sim.ny - 9.5;
+      if (active) {
+        sim.setRockPos(28, 5);
+      } else {
+        sim.setRockPos(25, sim.ny * 0.44);
+        scene.triggerRippleVisual(25, sim.ny * 0.44);
+      }
+    },
+    triggerShock: (sim, scene) => {
+      const gx = sim.nx * 0.24;
+      const gy = sim.ny * (0.44 + Math.random() * 0.12);
+      sim.injectDisturbance(gx, gy);
+      scene.triggerRippleVisual(gx, gy);
+    },
+    createSim: () => new FluidRudderSim(120, 68),
+    createScene: (container, sim, callbacks) => new OceanScene(container, sim, callbacks),
+  },
+
+  city: {
+    id: 'city',
+    navLabel: 'Living City',
+    subtitle: 'Bridges, docks & durable growth on a coastal island',
+    hint: 'Drag scene to orbit · Drag bridges, docks or amber probe',
+    ariaScene: 'Interactive 3D coastal island city growth simulation',
+    traceLabel: 'Census',
+    barrierPlaceLabel: 'Close Bridge',
+    barrierParkLabel: 'Open Bridge',
+    barrierTitle:
+      'Close or reopen the river bridges to watch window lights calmly dim while structures hold during Decay Lag',
+    disturbLabel: 'Trade Shock',
+    disturbTitle: 'Inject a trade & migration boom shockwave at the active bridgehead',
+    resetLabel: 'Reset Island',
+    resetTitle: 'Reset back to Year 1820 lush green island & tiny pioneer outpost',
+    resetClearsWorld: true,
+    showTimeline: true,
+    hasPopCapToggle: true,
+    defaultTraceMode: 'popcap',
+    hasPaceControl: true,
+    muteSpacingWhenSingle: false,
+    // 240 steps/sec * 0.012 yr/step = 2.88 yrs/sec -> 130 yrs (1820->1950) in ~45s at Pace 1.0x (8x slower at 0.125x)
+    baseStepsPerSecond: 240,
+    sampleStrideSteps: 8,
+    sliderConfig: {
+      count: {
+        label: 'Bridges',
+        min: 1,
+        max: 3,
+        step: 1,
+        format: (v) => (v === 1 ? '1 Bridge' : `${Math.round(v)} Bridges`),
+      },
+      spacing: {
+        label: 'Bridge Width',
+        min: 1.0,
+        max: 6.0,
+        step: 0.5,
+        format: (v) => `${v.toFixed(1).replace('.0', '')} ln`,
+      },
+      size: {
+        label: 'Docks',
+        min: 1,
+        max: 8,
+        step: 1,
+        format: (v) => (Math.round(v) === 1 ? '1 Dock' : `${Math.round(v)} Docks`),
+      },
+      stiffness: {
+        label: 'Build Lag',
+        min: 1.0,
+        max: 8.0,
+        step: 0.5,
+        format: (v) => `${v.toFixed(1).replace('.0', '')} yr`,
+      },
+      current: {
+        label: 'Decay Lag',
+        min: 2.0,
+        max: 25.0,
+        step: 1.0,
+        format: (v) => `${Math.round(v)} yr`,
+      },
+      angle: {
+        label: 'Congestion',
+        min: 0.15,
+        max: 1.00,
+        step: 0.01,
+        isDegrees: false,
+        format: (v) => v.toFixed(2),
+      },
+    },
+    presets: CITY_PRESETS,
+    defaultPreset: 'periodic',
+    isBarrierActive: (sim) => Boolean(sim.bridgeClosed),
+    parkBarrier: (sim) => {
+      sim.bridgeClosed = false;
+    },
+    toggleBarrier: (sim, scene) => {
+      sim.bridgeClosed = !sim.bridgeClosed;
+      const br = sim.bridges && sim.bridges[0] ? sim.bridges[0] : { x: 21, y: 18 };
+      scene.triggerRippleVisual(br.x, br.y);
+    },
+    triggerShock: (sim, scene) => {
+      const br = sim.bridges && sim.bridges[0] ? sim.bridges[0] : { x: 21, y: 18 };
+      sim.injectDisturbance(br.x, br.y);
+      scene.triggerRippleVisual(br.x, br.y);
+    },
+    createSim: () => new CityGrowthSim(72, 36),
+    createScene: (container, sim, callbacks) => new CityScene(container, sim, callbacks),
+  },
+};

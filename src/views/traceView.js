@@ -1,27 +1,55 @@
-// 2D oscilloscope-style probe waveform renderer for lateral current v_y(t)
+// 2D oscilloscope-style waveform renderer supporting:
+// - Standard bipolar signal trace (+ / 0 / -) for Woodland Stream & City "Flow" view
+// - Optional scrolling historical Calendar Year / Decade axis
+// - Optional "Pop vs Cap" dual overlay revealing construction lag & Glaeser-Gyourko durable decay lag
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export function formatCalendarDate(simYear) {
+  const yr = Math.floor(simYear);
+  const mIdx = Math.min(11, Math.max(0, Math.floor((simYear - yr) * 12)));
+  return `${yr} · ${MONTHS[mIdx]}`;
+}
 
 export class TraceView {
-  constructor(canvasEl, readingEl) {
+  constructor(canvasEl, readingEl, calendarEl = null) {
     this.canvas = canvasEl;
     this.ctx = canvasEl.getContext('2d');
     this.readingEl = readingEl;
+    this.calendarEl = calendarEl;
 
     this.capacity = 320;
     this.buffer = new Float32Array(this.capacity);
+    this.yearBuf = new Float32Array(this.capacity);
+    this.popBuf = new Float32Array(this.capacity);
+    this.capBuf = new Float32Array(this.capacity);
     this.head = 0;
     this.count = 0;
     this.sampleTick = 0;
 
-    // Smoothly adapting vertical scale with a physical floor so laminar (1e-7) stays genuinely flat
-    // while gentle near-threshold bifurcations (0.004+) are immediately legible
+    // Display configuration (defaults preserve Woodland Stream 100% identically!)
+    this.showTimeline = false;
+    this.mode = 'flow'; // 'flow' | 'popcap'
+
+    // Smoothly adapting vertical scale with a physical floor so laminar stays genuinely flat
     this.minHalfScale = 0.0045;
     this.halfScale = 0.008;
+    this.popCapScale = 1.6;
 
     this.width = 300;
     this.height = 120;
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
 
     this.resize();
+  }
+
+  setDisplayOptions({ showTimeline, mode } = {}) {
+    if (showTimeline !== undefined) this.showTimeline = !!showTimeline;
+    if (mode !== undefined) this.mode = mode;
+    if (this.calendarEl) {
+      this.calendarEl.hidden = !this.showTimeline;
+    }
+    this.render();
   }
 
   resize() {
@@ -35,71 +63,263 @@ export class TraceView {
 
   clear() {
     this.buffer.fill(0);
+    this.yearBuf.fill(0);
+    this.popBuf.fill(0);
+    this.capBuf.fill(0);
     this.head = 0;
     this.count = 0;
     this.halfScale = 0.008;
+    this.popCapScale = 1.6;
   }
 
-  push(value) {
+  push(value, meta = null) {
     this.buffer[this.head] = value;
+    this.yearBuf[this.head] = meta && meta.year !== undefined ? meta.year : 0;
+    this.popBuf[this.head] = meta && meta.pop !== undefined ? meta.pop : 0;
+    this.capBuf[this.head] = meta && meta.cap !== undefined ? meta.cap : 0;
+
     this.head = (this.head + 1) % this.capacity;
     if (this.count < this.capacity) this.count++;
     this.sampleTick++;
 
-    // Track recent peak amplitude smoothly
+    // Track recent peak amplitude smoothly for Flow trace
     let peak = this.minHalfScale;
+    let maxPC = 0.85;
     const n = this.count;
     for (let i = 0; i < n; i++) {
       const a = Math.abs(this.buffer[i]);
       if (a > peak) peak = a;
+      if (this.popBuf[i] > maxPC) maxPC = this.popBuf[i];
+      if (this.capBuf[i] > maxPC) maxPC = this.capBuf[i];
     }
     const targetScale = Math.max(this.minHalfScale, peak * 1.24);
     this.halfScale += (targetScale - this.halfScale) * 0.06;
+    const targetPC = Math.max(0.85, maxPC * 1.18);
+    this.popCapScale += (targetPC - this.popCapScale) * 0.06;
+
+    if (this.calendarEl && this.showTimeline && meta && meta.year !== undefined) {
+      this.calendarEl.textContent = formatCalendarDate(meta.year);
+    }
 
     if (this.readingEl) {
-      // Display normalized dimensionless lateral velocity cleanly without "-0.00"
-      const disp = value * 45.0;
-      const clean = Math.abs(disp) < 0.005 ? 0 : disp;
-      const sign = clean > 0 ? '+' : clean < 0 ? '−' : ' ';
-      this.readingEl.textContent = `${sign}${Math.abs(clean).toFixed(2)}`;
+      if (this.mode === 'popcap' && meta && meta.pop !== undefined && meta.cap !== undefined) {
+        const occPct = meta.cap > 0.14 ? Math.round((meta.pop / meta.cap) * 100) : 100;
+        this.readingEl.textContent = `${Math.min(140, Math.max(0, occPct))}% occ`;
+      } else {
+        const disp = value * 45.0;
+        const clean = Math.abs(disp) < 0.005 ? 0 : disp;
+        const sign = clean > 0 ? '+' : clean < 0 ? '−' : ' ';
+        this.readingEl.textContent = `${sign}${Math.abs(clean).toFixed(2)}`;
+      }
+    }
+  }
+
+  _drawCalendarAxis(ctx, padLeft, padTop, plotW, plotH, startIdx, stepX, xStart) {
+    const { yearBuf, capacity, count } = this;
+    if (count < 2) return;
+
+    const firstYr = yearBuf[startIdx];
+    const lastYr = yearBuf[(startIdx + count - 1) % capacity];
+    const span = Math.max(0.1, lastYr - firstYr);
+
+    // Choose clean calendar tick interval so labels stay serene and never collide
+    let yrStep = 10;
+    if (span < 4.5) yrStep = 1;
+    else if (span < 11) yrStep = 2;
+    else if (span < 28) yrStep = 5;
+    else if (span < 65) yrStep = 10;
+    else yrStep = 20;
+
+    const firstTick = Math.ceil(firstYr / yrStep) * yrStep;
+    const axisY = padTop + plotH;
+
+    ctx.strokeStyle = 'rgba(38, 62, 76, 0.10)';
+    ctx.lineWidth = 1;
+    ctx.fillStyle = 'rgba(34, 54, 68, 0.72)';
+    ctx.font = '500 9px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+
+    let cursor = 0;
+    let lastLabelX = -999;
+    for (let yr = firstTick; yr <= lastYr + 0.001; yr += yrStep) {
+      // Advance cursor monotonically to find exact x position of calendar year tick
+      while (cursor < count - 1 && yearBuf[(startIdx + cursor) % capacity] < yr) {
+        cursor++;
+      }
+      const i1 = cursor;
+      const i0 = Math.max(0, i1 - 1);
+      const y0 = yearBuf[(startIdx + i0) % capacity];
+      const y1 = yearBuf[(startIdx + i1) % capacity];
+      const frac = y1 > y0 ? Math.max(0, Math.min(1, (yr - y0) / (y1 - y0))) : 0;
+      const x = xStart + (i0 + frac) * stepX;
+
+      if (x < padLeft + 8 || x > padLeft + plotW - 6) continue;
+      ctx.beginPath();
+      ctx.moveTo(x, padTop);
+      ctx.lineTo(x, axisY + 3);
+      ctx.stroke();
+
+      if (x - lastLabelX >= 36) {
+        ctx.fillText(String(Math.round(yr)), x, axisY + 4);
+        lastLabelX = x;
+      }
     }
   }
 
   render() {
-    const { ctx, width, height, dpr, buffer, capacity, head, count, halfScale } = this;
+    const { ctx, width, height, dpr, buffer, popBuf, capBuf, capacity, head, count, halfScale, popCapScale } = this;
     ctx.save();
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, width, height);
 
     const padLeft = 22;
     const padRight = 14;
-    const padY = 12;
+    const padTop = 12;
+    const padBot = this.showTimeline ? 21 : 12;
     const plotW = width - padLeft - padRight;
-    const plotH = height - padY * 2;
-    const midY = padY + plotH * 0.5;
+    const plotH = Math.max(40, height - padTop - padBot);
+    const midY = padTop + plotH * 0.5;
 
-    // Subtle scrolling vertical time markers
-    const gridSpacing = 44;
-    const scrollPx = ((this.sampleTick * (plotW / capacity)) % gridSpacing);
-    ctx.strokeStyle = 'rgba(38, 62, 76, 0.08)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let x = padLeft + plotW - scrollPx; x >= padLeft; x -= gridSpacing) {
-      ctx.moveTo(x, padY);
-      ctx.lineTo(x, height - padY);
+    const startIdx = (head - count + capacity) % capacity;
+    const stepX = plotW / (capacity - 1);
+    const xStart = padLeft + plotW - (count - 1) * stepX;
+
+    // Vertical time grid (real Calendar Year ticks for Living City, subtle scroll markers for Stream)
+    if (this.showTimeline) {
+      this._drawCalendarAxis(ctx, padLeft, padTop, plotW, plotH, startIdx, stepX, xStart);
+    } else {
+      const gridSpacing = 44;
+      const scrollPx = (this.sampleTick * (plotW / capacity)) % gridSpacing;
+      ctx.strokeStyle = 'rgba(38, 62, 76, 0.08)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let x = padLeft + plotW - scrollPx; x >= padLeft; x -= gridSpacing) {
+        ctx.moveTo(x, padTop);
+        ctx.lineTo(x, padTop + plotH);
+      }
+      ctx.stroke();
     }
-    ctx.stroke();
 
-    // Faint +/- reference guide lines
+    if (this.mode === 'popcap') {
+      // -----------------------------------------------------------------------
+      // DUAL OVERLAY MODE: Population (warm amber) vs Durable Built Capacity (slate)
+      // Visually reveals both construction lag & Glaeser-Gyourko durable decay lag!
+      // -----------------------------------------------------------------------
+      const baseY = padTop + plotH;
+
+      // Subtle horizontal guide lines
+      ctx.strokeStyle = 'rgba(38, 62, 76, 0.09)';
+      ctx.beginPath();
+      ctx.moveTo(padLeft, padTop + plotH * 0.25);
+      ctx.lineTo(padLeft + plotW, padTop + plotH * 0.25);
+      ctx.moveTo(padLeft, padTop + plotH * 0.62);
+      ctx.lineTo(padLeft + plotW, padTop + plotH * 0.62);
+      ctx.stroke();
+
+      // Baseline zero axis
+      ctx.strokeStyle = 'rgba(38, 62, 76, 0.26)';
+      ctx.beginPath();
+      ctx.moveTo(padLeft, baseY);
+      ctx.lineTo(padLeft + plotW, baseY);
+      ctx.stroke();
+
+      // Left axis labels
+      ctx.fillStyle = 'rgba(26, 48, 56, 0.78)';
+      ctx.font = '500 8.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('hi', padLeft - 5, padTop + 6);
+      ctx.fillText('0', padLeft - 5, baseY - 2);
+
+      // Tiny inline legend
+      ctx.textAlign = 'left';
+      ctx.fillStyle = 'rgba(200, 102, 46, 0.94)';
+      ctx.fillText('● Pop', padLeft + 4, padTop + 5);
+      ctx.fillStyle = 'rgba(54, 82, 102, 0.88)';
+      ctx.fillText('--- Cap', padLeft + 44, padTop + 5);
+
+      if (count >= 2) {
+        // 1. Shaded durable Built Capacity silhouette
+        ctx.beginPath();
+        ctx.moveTo(xStart, baseY);
+        let lastCapX = xStart;
+        for (let i = 0; i < count; i++) {
+          const c = capBuf[(startIdx + i) % capacity];
+          const x = xStart + i * stepX;
+          const y = baseY - Math.min(1.0, c / popCapScale) * (plotH * 0.86);
+          ctx.lineTo(x, y);
+          lastCapX = x;
+        }
+        ctx.lineTo(lastCapX, baseY);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(64, 96, 118, 0.12)';
+        ctx.fill();
+
+        // Crisp dashed slate line for Built Capacity
+        ctx.beginPath();
+        for (let i = 0; i < count; i++) {
+          const c = capBuf[(startIdx + i) % capacity];
+          const x = xStart + i * stepX;
+          const y = baseY - Math.min(1.0, c / popCapScale) * (plotH * 0.86);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = 'rgba(52, 82, 104, 0.78)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // 2. Warm amber Population curve
+        let lastPopX = xStart;
+        let lastPopY = baseY;
+        ctx.beginPath();
+        for (let i = 0; i < count; i++) {
+          const p = popBuf[(startIdx + i) % capacity];
+          const x = xStart + i * stepX;
+          const y = baseY - Math.min(1.0, p / popCapScale) * (plotH * 0.86);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+          lastPopX = x;
+          lastPopY = y;
+        }
+        ctx.strokeStyle = 'rgba(204, 104, 46, 0.94)';
+        ctx.lineWidth = 1.85;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+
+        // Live sensor head glow + dot
+        const glow = ctx.createRadialGradient(lastPopX, lastPopY, 0, lastPopX, lastPopY, 8);
+        glow.addColorStop(0, 'rgba(208, 108, 48, 0.45)');
+        glow.addColorStop(1, 'rgba(208, 108, 48, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(lastPopX, lastPopY, 8, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#c86830';
+        ctx.beginPath();
+        ctx.arc(lastPopX, lastPopY, 2.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+      return;
+    }
+
+    // -------------------------------------------------------------------------
+    // STANDARD FLOW SIGNAL MODE (+ / 0 / - bipolar trace)
+    // -------------------------------------------------------------------------
     ctx.strokeStyle = 'rgba(38, 62, 76, 0.075)';
     ctx.beginPath();
-    ctx.moveTo(padLeft, padY + plotH * 0.2);
-    ctx.lineTo(padLeft + plotW, padY + plotH * 0.2);
-    ctx.moveTo(padLeft, padY + plotH * 0.8);
-    ctx.lineTo(padLeft + plotW, padY + plotH * 0.8);
+    ctx.moveTo(padLeft, padTop + plotH * 0.2);
+    ctx.lineTo(padLeft + plotW, padTop + plotH * 0.2);
+    ctx.moveTo(padLeft, padTop + plotH * 0.8);
+    ctx.lineTo(padLeft + plotW, padTop + plotH * 0.8);
     ctx.stroke();
 
-    // Center zero axis
     ctx.strokeStyle = 'rgba(38, 62, 76, 0.28)';
     ctx.setLineDash([3, 4]);
     ctx.beginPath();
@@ -108,26 +328,20 @@ export class TraceView {
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Crisp polarity indicators (+ / 0 / −)
     ctx.fillStyle = 'rgba(26, 48, 38, 0.84)';
     ctx.font = '500 9.5px "JetBrains Mono", monospace';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
-    ctx.fillText('+', padLeft - 7, padY + plotH * 0.18);
+    ctx.fillText('+', padLeft - 7, padTop + plotH * 0.18);
     ctx.fillText('0', padLeft - 7, midY);
-    ctx.fillText('−', padLeft - 7, padY + plotH * 0.82);
+    ctx.fillText('−', padLeft - 7, padTop + plotH * 0.82);
 
     if (count < 2) {
       ctx.restore();
       return;
     }
 
-    const startIdx = (head - count + capacity) % capacity;
-    const stepX = plotW / (capacity - 1);
-    const xStart = padLeft + plotW - (count - 1) * stepX;
-
-    // Soft area fill tinted subtly by direction (teal vs warm amber)
-    const fillGrad = ctx.createLinearGradient(0, padY, 0, height - padY);
+    const fillGrad = ctx.createLinearGradient(0, padTop, 0, padTop + plotH);
     fillGrad.addColorStop(0, 'rgba(52, 128, 146, 0.16)');
     fillGrad.addColorStop(0.5, 'rgba(52, 128, 146, 0.02)');
     fillGrad.addColorStop(0.5, 'rgba(196, 114, 58, 0.02)');
@@ -151,7 +365,6 @@ export class TraceView {
     ctx.fillStyle = fillGrad;
     ctx.fill();
 
-    // Waveform stroke with smooth left-to-right fade-in
     const lineGrad = ctx.createLinearGradient(padLeft, 0, padLeft + plotW, 0);
     lineGrad.addColorStop(0, 'rgba(35, 92, 110, 0.05)');
     lineGrad.addColorStop(0.25, 'rgba(35, 92, 110, 0.45)');
@@ -173,7 +386,6 @@ export class TraceView {
     ctx.lineCap = 'round';
     ctx.stroke();
 
-    // Live sensor head glow + crisp core dot
     const glow = ctx.createRadialGradient(lastX, lastY, 0, lastX, lastY, 9);
     glow.addColorStop(0, 'rgba(208, 108, 48, 0.48)');
     glow.addColorStop(1, 'rgba(208, 108, 48, 0)');

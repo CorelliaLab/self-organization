@@ -2568,26 +2568,22 @@ export class OceanScene {
       return null;
     };
 
-    dom.addEventListener(
-      'pointerdown',
-      (e) => {
-        if (e.button !== 0) return;
-        updateNDC(e);
-        const picked = pickInteractive();
-        if (picked) {
-          this.dragTarget = picked;
-          this.controls.enabled = false;
-          if (picked === 'probe') this.probeCollarMat.emissiveIntensity = 0.58;
-          if (picked === 'rock') this.boulderMat.emissiveIntensity = 0.24;
-          this.container.classList.add('is-probe-hover');
-          this._markInteracted();
-          e.stopPropagation();
-        }
-      },
-      { capture: true }
-    );
+    this._onPointerDown = (e) => {
+      if (e.button !== 0) return;
+      updateNDC(e);
+      const picked = pickInteractive();
+      if (picked) {
+        this.dragTarget = picked;
+        this.controls.enabled = false;
+        if (picked === 'probe') this.probeCollarMat.emissiveIntensity = 0.58;
+        if (picked === 'rock') this.boulderMat.emissiveIntensity = 0.24;
+        this.container.classList.add('is-probe-hover');
+        this._markInteracted();
+        e.stopPropagation();
+      }
+    };
 
-    dom.addEventListener('pointermove', (e) => {
+    this._onPointerMove = (e) => {
       updateNDC(e);
 
       if (this.dragTarget) {
@@ -2614,9 +2610,9 @@ export class OceanScene {
         this.probeCollarMat.emissiveIntensity = hovered === 'probe' ? 0.48 : 0.26;
         this.boulderMat.emissiveIntensity = hovered === 'rock' ? 0.14 : 0.0;
       }
-    });
+    };
 
-    const endDrag = () => {
+    this._onEndDrag = () => {
       if (this.dragTarget) {
         this.dragTarget = null;
         this.controls.enabled = true;
@@ -2625,8 +2621,10 @@ export class OceanScene {
       }
     };
 
-    window.addEventListener('pointerup', endDrag);
-    window.addEventListener('pointercancel', endDrag);
+    dom.addEventListener('pointerdown', this._onPointerDown, { capture: true });
+    dom.addEventListener('pointermove', this._onPointerMove);
+    window.addEventListener('pointerup', this._onEndDrag);
+    window.addEventListener('pointercancel', this._onEndDrag);
   }
 
   resize() {
@@ -2952,5 +2950,47 @@ export class OceanScene {
       this.renderer.shadowMap.needsUpdate = true;
     }
     this.renderer.render(this.scene, this.camera);
+  }
+
+  dispose() {
+    const dom = this.renderer?.domElement;
+    if (dom) {
+      if (this._onPointerDown) dom.removeEventListener('pointerdown', this._onPointerDown, { capture: true });
+      if (this._onPointerMove) dom.removeEventListener('pointermove', this._onPointerMove);
+    }
+    if (this._onEndDrag) {
+      window.removeEventListener('pointerup', this._onEndDrag);
+      window.removeEventListener('pointercancel', this._onEndDrag);
+    }
+
+    this.container.classList.remove('is-grabbing', 'is-probe-hover');
+
+    if (this.controls) {
+      this.controls.dispose();
+    }
+
+    if (this.scene) {
+      this.scene.traverse((obj) => {
+        if (obj.geometry) obj.geometry.dispose();
+        if (obj.material) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of mats) {
+            if (m.map) m.map.dispose();
+            if (m.normalMap) m.normalMap.dispose();
+            if (m.roughnessMap) m.roughnessMap.dispose();
+            if (m.emissiveMap) m.emissiveMap.dispose();
+            m.dispose();
+          }
+        }
+      });
+    }
+
+    if (this.fluidTex) this.fluidTex.dispose();
+    if (this._softRingTex) this._softRingTex.dispose();
+
+    if (this.renderer) {
+      this.renderer.dispose();
+      if (dom && dom.parentNode) dom.parentNode.removeChild(dom);
+    }
   }
 }
