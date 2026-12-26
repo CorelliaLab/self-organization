@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="shortcut icon" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Self-Organization — Emergent Flow &amp; Phase Manifolds</title>
+    <meta
+      name="description"
+      content="An interactive 3D sunlit woodland stream simulation exploring self-organization, emergent eddies, and dynamical attractors across laminar, periodic, quasi-periodic, and chaotic regimes."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,400&family=Inter:wght@300;400;500&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <main id="app" class="viewport">
+      <!-- Primary 3D Sunlit Woodland Stream Canvas -->
+      <div id="scene-container" class="scene-container" aria-label="Interactive 3D woodland stream and rudder simulation"></div>
+
+      <!-- Quiet Editorial Header (Top Left) -->
+      <header class="header-overlay">
+        <h1 class="title">Self-Organization</h1>
+        <p class="subtitle">Coupled rudders in a woodland stream</p>
+        <p id="interaction-hint" class="interaction-hint">
+          Drag scene to orbit · Drag amber probe or mossy rock
+        </p>
+      </header>
+
+      <!-- Right Column: Crisp Frosted Glass Analytical Cards -->
+      <aside class="analytics-rail" aria-label="Sensor and phase space views">
+        <!-- Top Right: 2D Probe Time Series -->
+        <section class="glass-card panel-trace" aria-label="2D probe current waveform">
+          <div class="panel-header">
+            <span class="panel-label">Probe · Lateral Current</span>
+            <span id="trace-reading" class="panel-value"> 0.00</span>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="trace-canvas"></canvas>
+          </div>
+        </section>
+
+        <!-- Bottom Right: 3D Phase Space Manifold -->
+        <section class="glass-card panel-manifold" aria-label="3D phase space attractor manifold">
+          <div class="panel-header">
+            <span class="panel-label">Phase Manifold</span>
+            <span id="regime-indicator" class="panel-value">Periodic Orbit</span>
+          </div>
+          <div id="manifold-container" class="canvas-wrap manifold-wrap"></div>
+        </section>
+      </aside>
+
+      <!-- Bottom Minimal Floating Dock -->
+      <footer class="controls-dock" aria-label="Simulation controls">
+        <div class="controls-inner">
+          <div class="controls-top-row">
+            <div class="preset-group" role="group" aria-label="Dynamical regime presets">
+              <button type="button" id="preset-laminar" class="preset-btn" data-preset="laminar">
+                Laminar
+              </button>
+              <button type="button" id="preset-periodic" class="preset-btn is-active" data-preset="periodic">
+                Periodic
+              </button>
+              <button type="button" id="preset-quasi" class="preset-btn" data-preset="quasi">
+                Quasi-Periodic
+              </button>
+              <button type="button" id="preset-chaotic" class="preset-btn" data-preset="chaotic">
+                Chaotic
+              </button>
+            </div>
+
+            <div class="action-group">
+              <button
+                type="button"
+                id="btn-rock"
+                class="icon-btn"
+                title="Place or remove the upstream mossy boulder to bend the stream"
+              >
+                Place Rock
+              </button>
+              <button
+                type="button"
+                id="btn-disturb"
+                class="icon-btn"
+                title="Send a gentle ripple disturbance through the current"
+              >
+                Disturb
+              </button>
+              <button
+                type="button"
+                id="btn-clear-trail"
+                class="icon-btn"
+                title="Clear the manifold trail and trace history"
+              >
+                Reset Trail
+              </button>
+              <button
+                type="button"
+                id="btn-play-pause"
+                class="icon-btn icon-btn--primary"
+                aria-label="Pause or resume simulation"
+                title="Pause / Play (Space)"
+              >
+                <span id="play-pause-label">Pause</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="sliders-row">
+            <label class="slider-control" for="slider-count">
+              <span class="slider-meta">
+                <span class="slider-name">Rudders</span>
+                <span id="val-count" class="slider-val">3 × 3</span>
+              </span>
+              <input id="slider-count" type="range" min="1" max="10" step="1" value="3" />
+            </label>
+
+            <label id="control-spacing" class="slider-control" for="slider-spacing">
+              <span class="slider-meta">
+                <span class="slider-name">Spacing</span>
+                <span id="val-spacing" class="slider-val">1.00×</span>
+              </span>
+              <input id="slider-spacing" type="range" min="0.55" max="2.40" step="0.05" value="1.00" />
+            </label>
+
+            <label class="slider-control" for="slider-size">
+              <span class="slider-meta">
+                <span class="slider-name">Size</span>
+                <span id="val-size" class="slider-val">0.82</span>
+              </span>
+              <input id="slider-size" type="range" min="0.15" max="1.00" step="0.01" value="0.82" />
+            </label>
+
+            <label class="slider-control" for="slider-stiffness">
+              <span class="slider-meta">
+                <span class="slider-name">Stiffness</span>
+                <span id="val-stiffness" class="slider-val">0.80</span>
+              </span>
+              <input id="slider-stiffness" type="range" min="0.00" max="1.00" step="0.01" value="0.80" />
+            </label>
+
+            <label class="slider-control" for="slider-current">
+              <span class="slider-meta">
+                <span class="slider-name">Current</span>
+                <span id="val-current" class="slider-val">0.72</span>
+              </span>
+              <input id="slider-current" type="range" min="0.20" max="1.00" step="0.01" value="0.72" />
+            </label>
+
+            <label class="slider-control" for="slider-angle">
+              <span class="slider-meta">
+                <span class="slider-name">Flow Angle</span>
+                <span id="val-angle" class="slider-val">0°</span>
+              </span>
+              <input id="slider-angle" type="range" min="-28" max="28" step="1" value="0" />
+            </label>
+          </div>
+        </div>
+      </footer>
+    </main>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

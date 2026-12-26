@@ -1,0 +1,765 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// 3D Phase-Space Manifold View:
+// A softly lit, dynamically warping white gridded sheet that sinks into attractor basins
+// and pushes up at unstable centers, with a glowing state dot and long fading trail.
+
+const SHEET_SEG = 34;
+const SHEET_SIZE = 3.2;
+const FIELD_RES = 24;
+const TRAIL_LEN = 420;
+const DELAY_BUF_LEN = 128;
+
+export class ManifoldView {
+  constructor(containerEl, regimeEl) {
+    this.container = containerEl;
+    this.regimeEl = regimeEl;
+
+    // Smoothed signal & derivatives for canonical phase portrait (v, dv/dt, d2v/dt2)
+    this.prevRaw = 0;
+    this.filtS = 0;
+    this.filtDs = 0;
+    this.filtD2s = 0;
+    this.prevFiltS = 0;
+    this.prevFiltDs = 0;
+    this.sampleCount = 0;
+
+    // Recent peak buffers for clean adaptive scaling with a physical laminar floor
+    this.sBuf = new Float32Array(DELAY_BUF_LEN);
+    this.dsBuf = new Float32Array(DELAY_BUF_LEN);
+    this.d2Buf = new Float32Array(DELAY_BUF_LEN);
+    this.bufHead = 0;
+    this.bufCount = 0;
+
+    this.minScaleS = 0.0045;
+    this.minScaleDs = 0.00045;
+    this.scaleS = 0.008;
+    this.scaleDs = 0.0008;
+
+    // Residence density field on [-1.35, 1.35]^2 for genuine attractor basin sculpting
+    this.density = new Float32Array(FIELD_RES * FIELD_RES);
+    this.heightSmooth = new Float32Array((SHEET_SEG + 1) * (SHEET_SEG + 1));
+
+    // Trail history in world space (x, y, z) + phase coordinates (px, pz)
+    this.trailPhaseX = new Float32Array(TRAIL_LEN);
+    this.trailPhaseZ = new Float32Array(TRAIL_LEN);
+    this.trailPhaseLift = new Float32Array(TRAIL_LEN);
+    this.trailHead = 0;
+    this.trailCount = 0;
+
+    // Current dot state
+    this.curX = 0;
+    this.curZ = 0;
+    this.curLift = 0;
+    this.smoothX = 0;
+    this.smoothZ = 0;
+    this.smoothLift = 0;
+
+    // Orbital statistics for basin repeller dome & live regime indicator
+    this.avgRadius = 0;
+    this.centerOccupancy = 1;
+    this.radiusStatsBuf = new Float32Array(220);
+    this.radiusStatsHead = 0;
+    this.radiusStatsCount = 0;
+    this.regimeFrameCounter = 0;
+
+    this._initThree();
+    this.resize();
+  }
+
+  _initThree() {
+    this.scene = new THREE.Scene();
+
+    const w = Math.max(120, this.container.clientWidth || 300);
+    const h = Math.max(120, this.container.clientHeight || 220);
+
+    this.camera = new THREE.PerspectiveCamera(35, w / h, 0.1, 40);
+    this.camera.position.set(2.95, 3.15, 3.45);
+    this.camera.lookAt(0, -0.08, 0);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      powerPreference: 'default',
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(w, h);
+    this.renderer.setClearColor(0x000000, 0);
+    this.container.appendChild(this.renderer.domElement);
+
+    // Gentle interactive orbit so users can tilt the manifold to inspect the basin depth
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.06;
+    this.controls.enablePan = false;
+    this.controls.enableZoom = false;
+    this.controls.minPolarAngle = 0.36;
+    this.controls.maxPolarAngle = 1.24;
+    this.controls.target.set(0, -0.10, 0);
+    this.controls.autoRotate = true;
+    this.controls.autoRotateSpeed = 0.38;
+
+    this._needsRender = true;
+    this.controls.addEventListener('change', () => {
+      this._needsRender = true;
+    });
+    // Pause gentle auto-rotate while dragging
+    this.controls.addEventListener('start', () => {
+      this.controls.autoRotate = false;
+      this._needsRender = true;
+    });
+
+    // Soft studio daylight lighting to sculpt the white sheet hills & valleys clearly
+    const hemi = new THREE.HemisphereLight(0xffffff, 0xb8cbd6, 1.08);
+    this.scene.add(hemi);
+
+    const keyLight = new THREE.DirectionalLight(0xfffaf2, 1.18);
+    keyLight.position.set(3.2, 5.4, 2.6);
+    this.scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(0xcbe2ee, 0.58);
+    rimLight.position.set(-3.5, 2.2, -2.8);
+    this.scene.add(rimLight);
+
+    // 1. White Sculpted Manifold Sheet
+    const sheetGeo = new THREE.PlaneGeometry(SHEET_SIZE, SHEET_SIZE, SHEET_SEG, SHEET_SEG);
+    sheetGeo.rotateX(-Math.PI / 2);
+
+    // Vertex alpha / tint mask via subtle vertex colors so edges soften gracefully
+    const vertCount = sheetGeo.attributes.position.count;
+    const sheetColors = new Float32Array(vertCount * 3);
+    const pos = sheetGeo.attributes.position;
+    for (let i = 0; i < vertCount; i++) {
+      const vx = pos.getX(i);
+      const vz = pos.getZ(i);
+      const r = Math.hypot(vx, vz) / (SHEET_SIZE * 0.5);
+      const shade = 1.0 - Math.max(0, r - 0.65) * 0.07;
+      sheetColors[i * 3] = shade;
+      sheetColors[i * 3 + 1] = shade;
+      sheetColors[i * 3 + 2] = Math.min(1.0, shade + 0.012);
+    }
+    sheetGeo.setAttribute('color', new THREE.BufferAttribute(sheetColors, 3));
+
+    const sheetMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.64,
+      metalness: 0.02,
+      transparent: true,
+      opacity: 0.90,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    });
+    this.sheetMesh = new THREE.Mesh(sheetGeo, sheetMat);
+    this.sheetMesh.renderOrder = 1;
+    this.scene.add(this.sheetMesh);
+
+    // 2. Crisp Architectural Grid Lines Lying Directly on the Warped White Sheet
+    this.gridStep = 2;
+    const lineSegCount =
+      (Math.floor(SHEET_SEG / this.gridStep) + 1) * SHEET_SEG * 2;
+    this.gridPositions = new Float32Array(lineSegCount * 2 * 3);
+    this.gridColors = new Float32Array(lineSegCount * 2 * 3);
+
+    const gridGeo = new THREE.BufferGeometry();
+    gridGeo.setAttribute('position', new THREE.BufferAttribute(this.gridPositions, 3));
+    gridGeo.setAttribute('color', new THREE.BufferAttribute(this.gridColors, 3));
+
+    const gridMat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.58,
+      depthWrite: false,
+    });
+    this.gridLines = new THREE.LineSegments(gridGeo, gridMat);
+    this.gridLines.renderOrder = 2;
+    this.scene.add(this.gridLines);
+
+    // Subtle center crosshair axes right on the sheet (slightly stronger than grid)
+    this.axisPositions = new Float32Array(SHEET_SEG * 2 * 2 * 3);
+    const axisGeo = new THREE.BufferGeometry();
+    axisGeo.setAttribute('position', new THREE.BufferAttribute(this.axisPositions, 3));
+    const axisMat = new THREE.LineBasicMaterial({
+      color: 0x4c6876,
+      transparent: true,
+      opacity: 0.44,
+      depthWrite: false,
+    });
+    this.axisLines = new THREE.LineSegments(axisGeo, axisMat);
+    this.axisLines.renderOrder = 2;
+    this.scene.add(this.axisLines);
+
+    // 3. Long Fading Trajectory Trail (Ribbon Mesh for crisp line thickness in WebGL)
+    const ribbonVerts = TRAIL_LEN * 2;
+    const ribbonPos = new Float32Array(ribbonVerts * 3);
+    const ribbonCol = new Float32Array(ribbonVerts * 4); // RGBA for smooth fading tail
+    const ribbonIdx = [];
+    for (let i = 0; i < TRAIL_LEN - 1; i++) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      ribbonIdx.push(a, b, c, b, d, c);
+    }
+    const ribbonGeo = new THREE.BufferGeometry();
+    ribbonGeo.setAttribute('position', new THREE.BufferAttribute(ribbonPos, 3));
+    ribbonGeo.setAttribute('color', new THREE.BufferAttribute(ribbonCol, 4));
+    ribbonGeo.setIndex(ribbonIdx);
+    ribbonGeo.setDrawRange(0, 0);
+
+    const ribbonMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      vertexShader: `
+        attribute vec4 color;
+        varying vec4 vColor;
+        void main() {
+          vColor = color;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec4 vColor;
+        void main() {
+          if (vColor.a < 0.005) discard;
+          gl_FragColor = vColor;
+        }
+      `,
+    });
+    this.trailMesh = new THREE.Mesh(ribbonGeo, ribbonMat);
+    this.trailMesh.frustumCulled = false;
+    this.trailMesh.renderOrder = 4;
+    this.scene.add(this.trailMesh);
+
+    // Subtle soft shadow trace projected directly onto the white sheet
+    this.shadowPos = new Float32Array(TRAIL_LEN * 3);
+    const shadowGeo = new THREE.BufferGeometry();
+    shadowGeo.setAttribute('position', new THREE.BufferAttribute(this.shadowPos, 3));
+    shadowGeo.setDrawRange(0, 0);
+    const shadowMat = new THREE.LineBasicMaterial({
+      color: 0x3b5866,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+    });
+    this.shadowLine = new THREE.Line(shadowGeo, shadowMat);
+    this.shadowLine.frustumCulled = false;
+    this.shadowLine.renderOrder = 3;
+    this.scene.add(this.shadowLine);
+
+    // 4. Glowing State Dot + Soft Halo
+    const dotGeo = new THREE.SphereGeometry(0.060, 20, 16);
+    const dotMat = new THREE.MeshStandardMaterial({
+      color: 0xd4672f,
+      emissive: 0xc85a24,
+      emissiveIntensity: 0.45,
+      roughness: 0.28,
+      metalness: 0.1,
+    });
+    this.dotMesh = new THREE.Mesh(dotGeo, dotMat);
+    this.dotMesh.renderOrder = 5;
+    this.scene.add(this.dotMesh);
+
+    // Subtle halo ring around the live dot
+    const haloCanvas = document.createElement('canvas');
+    haloCanvas.width = 64;
+    haloCanvas.height = 64;
+    const hCtx = haloCanvas.getContext('2d');
+    const grad = hCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    grad.addColorStop(0, 'rgba(216, 108, 48, 0.58)');
+    grad.addColorStop(0.45, 'rgba(216, 108, 48, 0.18)');
+    grad.addColorStop(1, 'rgba(216, 108, 48, 0.0)');
+    hCtx.fillStyle = grad;
+    hCtx.fillRect(0, 0, 64, 64);
+    const haloTex = new THREE.CanvasTexture(haloCanvas);
+    const haloMat = new THREE.SpriteMaterial({
+      map: haloTex,
+      transparent: true,
+      depthWrite: false,
+    });
+    this.dotHalo = new THREE.Sprite(haloMat);
+    this.dotHalo.scale.set(0.34, 0.34, 1);
+    this.dotHalo.renderOrder = 6;
+    this.scene.add(this.dotHalo);
+
+    this._updateSheetGeometry();
+  }
+
+  resize() {
+    const rect = this.container.getBoundingClientRect();
+    const w = Math.max(120, Math.floor(rect.width));
+    const h = Math.max(120, Math.floor(rect.height));
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  }
+
+  clear() {
+    this.sBuf.fill(0);
+    this.dsBuf.fill(0);
+    this.d2Buf.fill(0);
+    this.bufHead = 0;
+    this.bufCount = 0;
+    this.sampleCount = 0;
+    this.filtS = 0;
+    this.filtDs = 0;
+    this.filtD2s = 0;
+    this.prevFiltS = 0;
+    this.prevFiltDs = 0;
+    this.density.fill(0);
+    this.trailHead = 0;
+    this.trailCount = 0;
+    this.scaleS = 0.008;
+    this.scaleDs = 0.0008;
+    this.avgRadius = 0;
+    this.centerOccupancy = 1;
+    this.radiusStatsCount = 0;
+    this.radiusStatsHead = 0;
+    this.smoothX = 0;
+    this.smoothZ = 0;
+    this.smoothLift = 0;
+    this.trailMesh.geometry.setDrawRange(0, 0);
+    this.shadowLine.geometry.setDrawRange(0, 0);
+  }
+
+  // Feed one new live probe lateral velocity sample vy(t)
+  push(vy) {
+    this.sampleCount++;
+    if (this.sampleCount === 1) {
+      this.filtS = vy;
+      this.prevFiltS = vy;
+      this.filtDs = 0;
+      this.prevFiltDs = 0;
+      this.filtD2s = 0;
+    } else {
+      this.filtS += (vy - this.filtS) * 0.38;
+      const rawDs = this.filtS - this.prevFiltS;
+      this.prevFiltS = this.filtS;
+      this.filtDs += (rawDs - this.filtDs) * 0.34;
+      const rawD2 = this.filtDs - this.prevFiltDs;
+      this.prevFiltDs = this.filtDs;
+      this.filtD2s += (rawD2 - this.filtD2s) * 0.28;
+    }
+
+    this.sBuf[this.bufHead] = this.filtS;
+    this.dsBuf[this.bufHead] = this.filtDs;
+    this.d2Buf[this.bufHead] = this.filtD2s;
+    this.bufHead = (this.bufHead + 1) % DELAY_BUF_LEN;
+    if (this.bufCount < DELAY_BUF_LEN) this.bufCount++;
+
+    // Adaptive scale with physical laminar floor so fixed points sit calmly at origin
+    let peakS = this.minScaleS;
+    let peakDs = this.minScaleDs;
+    for (let i = 0; i < this.bufCount; i++) {
+      const aS = Math.abs(this.sBuf[i]);
+      const aDs = Math.abs(this.dsBuf[i]);
+      if (aS > peakS) peakS = aS;
+      if (aDs > peakDs) peakDs = aDs;
+    }
+    this.scaleS += (Math.max(this.minScaleS, peakS * 1.28) - this.scaleS) * 0.06;
+    this.scaleDs += (Math.max(this.minScaleDs, peakDs * 1.28) - this.scaleDs) * 0.06;
+
+    const s0 = this.filtS / this.scaleS;
+    const s1 = this.filtDs / this.scaleDs;
+    const s2 = this.filtD2s / (this.scaleDs * 0.35 + 1e-6);
+
+    // Keep excursions gracefully framed within the white sheet even in wild chaotic spikes
+    const worldLimit = SHEET_SIZE * 0.36;
+    const px = Math.tanh(s0 * 0.95) * worldLimit;
+    const pz = Math.tanh(s1 * 0.95) * worldLimit;
+    const pLift = Math.tanh(s2 * 0.85) * 0.13;
+
+    this.curX = px;
+    this.curZ = pz;
+    this.curLift = pLift;
+
+    this.smoothX += (px - this.smoothX) * 0.45;
+    this.smoothZ += (pz - this.smoothZ) * 0.45;
+    this.smoothLift += (pLift - this.smoothLift) * 0.32;
+
+    // Store in trail ring buffer
+    this.trailPhaseX[this.trailHead] = this.smoothX;
+    this.trailPhaseZ[this.trailHead] = this.smoothZ;
+    this.trailPhaseLift[this.trailHead] = this.smoothLift;
+    this.trailHead = (this.trailHead + 1) % TRAIL_LEN;
+    if (this.trailCount < TRAIL_LEN) this.trailCount++;
+
+    // Update orbital statistics
+    const rNorm = Math.hypot(this.smoothX, this.smoothZ) / worldLimit;
+    this.avgRadius += (rNorm - this.avgRadius) * 0.025;
+    const isNearCenter = rNorm < 0.16 ? 1.0 : 0.0;
+    this.centerOccupancy += (isNearCenter - this.centerOccupancy) * 0.02;
+
+    this.radiusStatsBuf[this.radiusStatsHead] = rNorm;
+    this.radiusStatsHead = (this.radiusStatsHead + 1) % this.radiusStatsBuf.length;
+    if (this.radiusStatsCount < this.radiusStatsBuf.length) this.radiusStatsCount++;
+
+    // Deposit real residence density onto the manifold basin field
+    this._depositDensity(this.smoothX, this.smoothZ);
+
+    // Periodically classify live regime label from the actual probe trajectory
+    this.regimeFrameCounter++;
+    if (this.regimeFrameCounter % 20 === 0) {
+      this._updateRegimeIndicator();
+    }
+  }
+
+  _depositDensity(wx, wz) {
+    const half = SHEET_SIZE * 0.5;
+    const invHalf = 1.0 / half;
+    const gx = (wx * invHalf * 0.5 + 0.5) * (FIELD_RES - 1);
+    const gz = (wz * invHalf * 0.5 + 0.5) * (FIELD_RES - 1);
+
+    // Exponential fade so old attractors relax gracefully when sliders or probe move
+    const decay = 0.992;
+    for (let i = 0; i < this.density.length; i++) {
+      this.density[i] *= decay;
+    }
+
+    const rad = 3.2;
+    const inv2Sig2 = 1.0 / (2.0 * 1.35 * 1.35);
+    const xMin = Math.max(0, Math.floor(gx - rad));
+    const xMax = Math.min(FIELD_RES - 1, Math.ceil(gx + rad));
+    const zMin = Math.max(0, Math.floor(gz - rad));
+    const zMax = Math.min(FIELD_RES - 1, Math.ceil(gz + rad));
+
+    for (let iz = zMin; iz <= zMax; iz++) {
+      const dz = iz - gz;
+      const row = iz * FIELD_RES;
+      for (let ix = xMin; ix <= xMax; ix++) {
+        const dx = ix - gx;
+        const g = Math.exp(-(dx * dx + dz * dz) * inv2Sig2);
+        this.density[row + ix] = Math.min(4.2, this.density[row + ix] + g * 0.075);
+      }
+    }
+  }
+
+  // Evaluate manifold surface elevation at world (wx, wz)
+  _evalSheetHeight(wx, wz) {
+    const half = SHEET_SIZE * 0.5;
+    const u = (wx / half) * 0.5 + 0.5;
+    const v = (wz / half) * 0.5 + 0.5;
+    const fx = Math.max(0, Math.min(FIELD_RES - 1.001, u * (FIELD_RES - 1)));
+    const fz = Math.max(0, Math.min(FIELD_RES - 1.001, v * (FIELD_RES - 1)));
+    const x0 = fx | 0;
+    const z0 = fz | 0;
+    const tx = fx - x0;
+    const tz = fz - z0;
+    const i00 = z0 * FIELD_RES + x0;
+
+    const d =
+      this.density[i00] * (1 - tx) * (1 - tz) +
+      this.density[i00 + 1] * tx * (1 - tz) +
+      this.density[i00 + FIELD_RES] * (1 - tx) * tz +
+      this.density[i00 + FIELD_RES + 1] * tx * tz;
+
+    // 1. Attractor basin depression: space sinks down where the trajectory stabilizes
+    const basinSink = -0.38 * Math.tanh(d * 0.78);
+
+    // 2. Unstable fixed-point repeller dome (Hopf / Mexican-hat push-up at origin
+    //    when an orbit encircles the center without settling into it)
+    const r2 = (wx * wx + wz * wz) / (half * half);
+    const orbitStrength = Math.max(0, Math.min(1, (this.avgRadius - 0.14) * 2.5));
+    const hollowCenter = Math.max(0, 1.0 - this.centerOccupancy * 2.0);
+    const repellerPush = 0.34 * orbitStrength * hollowCenter * Math.exp(-r2 * 9.5);
+
+    // 3. Subtle immediate gravity dimple beneath the live state dot
+    const dx = wx - this.smoothX;
+    const dz = wz - this.smoothZ;
+    const dotDimple = -0.075 * Math.exp(-(dx * dx + dz * dz) / 0.14);
+
+    // 4. Gentle outer rim lift (global confining potential bowl)
+    const bowl = 0.09 * Math.min(1.4, r2);
+
+    // Smooth taper at far boundary so sheet edges stay poised
+    const edgeFade = Math.max(0, 1.0 - Math.pow(Math.min(1, Math.sqrt(r2)), 4.0) * 0.65);
+
+    return (basinSink + repellerPush + dotDimple) * edgeFade + bowl;
+  }
+
+  _updateSheetGeometry() {
+    const geo = this.sheetMesh.geometry;
+    const pos = geo.attributes.position;
+    const N = SHEET_SEG + 1;
+
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vz = pos.getZ(i);
+      const targetH = this._evalSheetHeight(vx, vz);
+      this.heightSmooth[i] += (targetH - this.heightSmooth[i]) * 0.16;
+      pos.setY(i, this.heightSmooth[i]);
+    }
+    pos.needsUpdate = true;
+    geo.computeVertexNormals();
+
+    // Update grid lines to hug the warped white sheet with clean slate contrast
+    const gPos = this.gridPositions;
+    const gCol = this.gridColors;
+    const step = this.gridStep;
+    const half = SHEET_SIZE * 0.5;
+    let ptr = 0;
+    let cptr = 0;
+
+    const writeVert = (ix, iz) => {
+      const idx = iz * N + ix;
+      const vx = pos.getX(idx);
+      const vy = pos.getY(idx) + 0.006;
+      const vz = pos.getZ(idx);
+      gPos[ptr++] = vx;
+      gPos[ptr++] = vy;
+      gPos[ptr++] = vz;
+
+      const rNorm = Math.min(1.0, Math.hypot(vx, vz) / (half * 1.15));
+      const depthDarken = Math.max(0, -vy * 0.65);
+      const baseShade = 0.44 + rNorm * 0.30 - depthDarken * 0.24;
+      gCol[cptr++] = Math.max(0.18, Math.min(0.84, baseShade - 0.05));
+      gCol[cptr++] = Math.max(0.26, Math.min(0.88, baseShade + 0.01));
+      gCol[cptr++] = Math.max(0.32, Math.min(0.92, baseShade + 0.06));
+    };
+
+    // Lines parallel to X
+    for (let iz = 0; iz <= SHEET_SEG; iz += step) {
+      for (let ix = 0; ix < SHEET_SEG; ix++) {
+        writeVert(ix, iz);
+        writeVert(ix + 1, iz);
+      }
+    }
+    // Lines parallel to Z
+    for (let ix = 0; ix <= SHEET_SEG; ix += step) {
+      for (let iz = 0; iz < SHEET_SEG; iz++) {
+        writeVert(ix, iz);
+        writeVert(ix, iz + 1);
+      }
+    }
+    this.gridLines.geometry.attributes.position.needsUpdate = true;
+    this.gridLines.geometry.attributes.color.needsUpdate = true;
+
+    // Update center crosshair axes
+    const mid = SHEET_SEG >> 1;
+    let aptr = 0;
+    for (let ix = 0; ix < SHEET_SEG; ix++) {
+      const i0 = mid * N + ix;
+      const i1 = i0 + 1;
+      this.axisPositions[aptr++] = pos.getX(i0);
+      this.axisPositions[aptr++] = pos.getY(i0) + 0.009;
+      this.axisPositions[aptr++] = pos.getZ(i0);
+      this.axisPositions[aptr++] = pos.getX(i1);
+      this.axisPositions[aptr++] = pos.getY(i1) + 0.009;
+      this.axisPositions[aptr++] = pos.getZ(i1);
+    }
+    for (let iz = 0; iz < SHEET_SEG; iz++) {
+      const i0 = iz * N + mid;
+      const i1 = (iz + 1) * N + mid;
+      this.axisPositions[aptr++] = pos.getX(i0);
+      this.axisPositions[aptr++] = pos.getY(i0) + 0.009;
+      this.axisPositions[aptr++] = pos.getZ(i0);
+      this.axisPositions[aptr++] = pos.getX(i1);
+      this.axisPositions[aptr++] = pos.getY(i1) + 0.009;
+      this.axisPositions[aptr++] = pos.getZ(i1);
+    }
+    this.axisLines.geometry.attributes.position.needsUpdate = true;
+  }
+
+  _updateTrailAndDot() {
+    const count = this.trailCount;
+    if (count < 2) {
+      const h0 = this._evalSheetHeight(this.smoothX, this.smoothZ);
+      this.dotMesh.position.set(this.smoothX, h0 + 0.12, this.smoothZ);
+      this.dotHalo.position.copy(this.dotMesh.position);
+      return;
+    }
+
+    const rPos = this.trailMesh.geometry.attributes.position.array;
+    const rCol = this.trailMesh.geometry.attributes.color.array;
+    const sPos = this.shadowPos;
+
+    const startIdx = (this.trailHead - count + TRAIL_LEN) % TRAIL_LEN;
+    const liftAmp = Math.min(1.0, this.avgRadius * 1.45);
+
+    let prevX = 0;
+    let prevZ = 0;
+    for (let i = 0; i < count; i++) {
+      const idx = (startIdx + i) % TRAIL_LEN;
+      const px = this.trailPhaseX[idx];
+      const pz = this.trailPhaseZ[idx];
+      const pl = this.trailPhaseLift[idx] * liftAmp;
+
+      const sheetY = this._evalSheetHeight(px, pz);
+      // Float clearly above even deep funnel basins so dot & trail are never occluded
+      const py = sheetY + 0.11 + Math.abs(pl) * 0.24 + pl * 0.50;
+
+      // Shadow right on the sheet
+      sPos[i * 3] = px;
+      sPos[i * 3 + 1] = sheetY + 0.012;
+      sPos[i * 3 + 2] = pz;
+
+      // Compute tangent perpendicular in XZ for crisp visible ribbon width
+      const nextIdx = (startIdx + Math.min(count - 1, i + 1)) % TRAIL_LEN;
+      const dx = i < count - 1 ? this.trailPhaseX[nextIdx] - px : px - prevX;
+      const dz = i < count - 1 ? this.trailPhaseZ[nextIdx] - pz : pz - prevZ;
+      const len = Math.hypot(dx, dz) || 1.0;
+      const nx = -dz / len;
+      const nz = dx / len;
+      prevX = px;
+      prevZ = pz;
+
+      const frac = i / (count - 1); // 0 = oldest, 1 = head
+      const halfW = 0.014 + Math.pow(frac, 1.2) * 0.030;
+
+      const v0 = i * 2;
+      const v1 = v0 + 1;
+      rPos[v0 * 3] = px + nx * halfW;
+      rPos[v0 * 3 + 1] = py;
+      rPos[v0 * 3 + 2] = pz + nz * halfW;
+
+      rPos[v1 * 3] = px - nx * halfW;
+      rPos[v1 * 3 + 1] = py;
+      rPos[v1 * 3 + 2] = pz - nz * halfW;
+
+      // Rich deep ocean-teal tail transitioning smoothly into luminous warm amber at the head
+      const warm = Math.pow(frac, 3.8);
+      const r = 0.08 + warm * 0.78;
+      const g = 0.34 + warm * 0.08;
+      const b = 0.46 - warm * 0.30;
+      const alpha = Math.pow(frac, 1.15) * 0.96;
+
+      rCol[v0 * 4] = r; rCol[v0 * 4 + 1] = g; rCol[v0 * 4 + 2] = b; rCol[v0 * 4 + 3] = alpha;
+      rCol[v1 * 4] = r; rCol[v1 * 4 + 1] = g; rCol[v1 * 4 + 2] = b; rCol[v1 * 4 + 3] = alpha;
+
+      if (i === count - 1) {
+        this.dotMesh.position.set(px, py + 0.015, pz);
+        this.dotHalo.position.set(px, py + 0.015, pz);
+      }
+    }
+
+    this.trailMesh.geometry.attributes.position.needsUpdate = true;
+    this.trailMesh.geometry.attributes.color.needsUpdate = true;
+    this.trailMesh.geometry.setDrawRange(0, (count - 1) * 6);
+
+    this.shadowLine.geometry.attributes.position.needsUpdate = true;
+    this.shadowLine.geometry.setDrawRange(0, count);
+  }
+
+  _updateRegimeIndicator() {
+    if (!this.regimeEl) return;
+
+    // Check recent physical amplitude first -> calm fixed point
+    let recentMax = 0;
+    const recentN = Math.min(this.bufCount, 80);
+    for (let i = 0; i < recentN; i++) {
+      const idx = (this.bufHead - 1 - i + DELAY_BUF_LEN) % DELAY_BUF_LEN;
+      const a = Math.abs(this.sBuf[idx]);
+      if (a > recentMax) recentMax = a;
+    }
+    if (recentMax < 0.0018) {
+      this.regimeEl.textContent = 'Fixed Point';
+      return;
+    }
+
+    const nSpec = Math.min(this.trailCount, 240);
+    if (nSpec < 64) {
+      this.regimeEl.textContent = 'Transient…';
+      return;
+    }
+
+    // Spectral DFT analysis on the recent phase trajectory x(t)
+    const startIdx = (this.trailHead - nSpec + TRAIL_LEN) % TRAIL_LEN;
+    let mean = 0;
+    for (let i = 0; i < nSpec; i++) {
+      mean += this.trailPhaseX[(startIdx + i) % TRAIL_LEN];
+    }
+    mean /= nSpec;
+
+    const maxBin = Math.min(48, nSpec >> 1);
+    const powers = new Float32Array(maxBin);
+    let totalPower = 0;
+    for (let k = 1; k < maxBin; k++) {
+      let re = 0;
+      let im = 0;
+      const freq = (2 * Math.PI * k) / nSpec;
+      for (let i = 0; i < nSpec; i++) {
+        const w = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (nSpec - 1)));
+        const val = (this.trailPhaseX[(startIdx + i) % TRAIL_LEN] - mean) * w;
+        const ang = freq * i;
+        re += val * Math.cos(ang);
+        im -= val * Math.sin(ang);
+      }
+      const p = re * re + im * im;
+      powers[k] = p;
+      totalPower += p;
+    }
+
+    if (totalPower < 1e-9) {
+      this.regimeEl.textContent = 'Fixed Point';
+      return;
+    }
+
+    // Find top spectral peaks (grouping adjacent Hann-windowed sidelobe bins)
+    const peaks = [];
+    for (let k = 2; k < maxBin - 1; k++) {
+      if (powers[k] >= powers[k - 1] && powers[k] >= powers[k + 1]) {
+        const clusterP = powers[k - 1] + powers[k] + powers[k + 1];
+        peaks.push({ k, p: clusterP });
+      }
+    }
+    peaks.sort((a, b) => b.p - a.p);
+
+    // Measure orbital radius CV over recent samples
+    const rN = Math.min(this.radiusStatsCount, 180);
+    let rSum = 0;
+    for (let i = 0; i < rN; i++) rSum += this.radiusStatsBuf[i];
+    const rMean = rSum / rN;
+    let rVar = 0;
+    for (let i = 0; i < rN; i++) {
+      const d = this.radiusStatsBuf[i] - rMean;
+      rVar += d * d;
+    }
+    const rCV = Math.sqrt(rVar / rN) / (rMean + 1e-6);
+
+    const domK = peaks[0] ? peaks[0].k : 1;
+    // Sum energy in fundamental + its integer harmonics (2*domK, 3*domK)
+    let harmonicPower = 0;
+    let secondaryIncommensurate = 0;
+    for (const pk of peaks) {
+      const ratio = pk.k / domK;
+      const nearestInt = Math.round(ratio);
+      if (nearestInt >= 1 && nearestInt <= 4 && Math.abs(ratio - nearestInt) < 0.22) {
+        harmonicPower += pk.p;
+      } else if (secondaryIncommensurate === 0) {
+        secondaryIncommensurate = pk.p;
+      }
+    }
+    const harmonicShare = Math.min(1.0, harmonicPower / totalPower);
+    const twoPeakShare = Math.min(1.0, (harmonicPower + secondaryIncommensurate) / totalPower);
+
+    if (harmonicShare > 0.72 && rCV < 0.28) {
+      this.regimeEl.textContent = 'Periodic Orbit';
+    } else if (twoPeakShare > 0.52 && rCV < 0.56) {
+      this.regimeEl.textContent = 'Quasi-Periodic';
+    } else {
+      this.regimeEl.textContent = 'Chaotic';
+    }
+  }
+
+  render() {
+    this._updateSheetGeometry();
+    this._updateTrailAndDot();
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+    this._needsRender = false;
+  }
+
+  renderPaused() {
+    const prevAuto = this.controls.autoRotate;
+    this.controls.autoRotate = false;
+    this.controls.update();
+    this.controls.autoRotate = prevAuto;
+    if (!this._needsRender) return;
+    this._needsRender = false;
+    this.renderer.render(this.scene, this.camera);
+  }
+}
