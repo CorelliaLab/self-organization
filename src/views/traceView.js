@@ -23,13 +23,15 @@ export class TraceView {
     this.yearBuf = new Float32Array(this.capacity);
     this.popBuf = new Float32Array(this.capacity);
     this.capBuf = new Float32Array(this.capacity);
+    this.energyBuf = new Float32Array(this.capacity);
+    this.targetBuf = new Float32Array(this.capacity);
     this.head = 0;
     this.count = 0;
     this.sampleTick = 0;
 
     // Display configuration (defaults preserve Woodland Stream 100% identically!)
     this.showTimeline = false;
-    this.mode = 'flow'; // 'flow' | 'popcap'
+    this.mode = 'flow'; // 'flow' | 'popcap' | 'energy'
 
     // Smoothly adapting vertical scale with a physical floor so laminar stays genuinely flat
     this.minHalfScale = 0.0045;
@@ -66,6 +68,8 @@ export class TraceView {
     this.yearBuf.fill(0);
     this.popBuf.fill(0);
     this.capBuf.fill(0);
+    this.energyBuf.fill(-2);
+    this.targetBuf.fill(0);
     this.head = 0;
     this.count = 0;
     this.halfScale = 0.008;
@@ -77,6 +81,8 @@ export class TraceView {
     this.yearBuf[this.head] = meta && meta.year !== undefined ? meta.year : 0;
     this.popBuf[this.head] = meta && meta.pop !== undefined ? meta.pop : 0;
     this.capBuf[this.head] = meta && meta.cap !== undefined ? meta.cap : 0;
+    this.energyBuf[this.head] = meta && meta.energy !== undefined ? meta.energy : -2;
+    this.targetBuf[this.head] = meta && meta.target !== undefined ? meta.target : 0;
 
     this.head = (this.head + 1) % this.capacity;
     if (this.count < this.capacity) this.count++;
@@ -105,6 +111,14 @@ export class TraceView {
       if (this.mode === 'popcap' && meta && meta.pop !== undefined && meta.cap !== undefined) {
         const occPct = meta.cap > 0.14 ? Math.round((meta.pop / meta.cap) * 100) : 100;
         this.readingEl.textContent = `${Math.min(140, Math.max(0, occPct))}% occ`;
+      } else if (this.mode === 'energy' && meta && meta.energy !== undefined) {
+        const e = Math.abs(meta.energy) < 0.005 ? 0 : meta.energy;
+        const sign = e > 0 ? '+' : e < 0 ? '−' : ' ';
+        this.readingEl.textContent = `E ${sign}${Math.abs(e).toFixed(2)}`;
+      } else if (meta && meta.angleDeg !== undefined) {
+        const deg = meta.angleDeg;
+        const sign = deg > 0 ? '+' : deg < 0 ? '−' : ' ';
+        this.readingEl.textContent = `${sign}${Math.abs(deg)}°`;
       } else {
         const disp = value * 45.0;
         const clean = Math.abs(disp) < 0.005 ? 0 : disp;
@@ -302,6 +316,116 @@ export class TraceView {
         ctx.fillStyle = '#c86830';
         ctx.beginPath();
         ctx.arc(lastPopX, lastPopY, 2.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+      return;
+    }
+
+    if (this.mode === 'energy') {
+      // -----------------------------------------------------------------------
+      // LYAPUNOV ENERGY MODE: Normalized mechanical energy E(t) / (m g l)
+      // -2.0 = hanging straight down, 0.0 = upright homoclinic target, >0 = excess spin
+      // -----------------------------------------------------------------------
+      const { energyBuf } = this;
+      const eMin = -2.15;
+      const eMax = 1.15;
+      const mapY = (e) => {
+        const clamped = Math.max(eMin, Math.min(eMax, e));
+        const norm = (clamped - eMin) / (eMax - eMin);
+        return padTop + plotH - norm * plotH;
+      };
+
+      const yZero = mapY(0.0);
+      const yBottom = mapY(-2.0);
+      const yTop = mapY(1.0);
+
+      // Subtle guide lines
+      ctx.strokeStyle = 'rgba(38, 62, 76, 0.09)';
+      ctx.beginPath();
+      ctx.moveTo(padLeft, yTop);
+      ctx.lineTo(padLeft + plotW, yTop);
+      ctx.moveTo(padLeft, yBottom);
+      ctx.lineTo(padLeft + plotW, yBottom);
+      ctx.stroke();
+
+      // Crisp dashed upright homoclinic target line (E = 0)
+      ctx.strokeStyle = 'rgba(46, 98, 86, 0.48)';
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(padLeft, yZero);
+      ctx.lineTo(padLeft + plotW, yZero);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Left axis labels
+      ctx.fillStyle = 'rgba(42, 46, 38, 0.78)';
+      ctx.font = '500 8.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('+1', padLeft - 5, yTop);
+      ctx.fillText('0', padLeft - 5, yZero);
+      ctx.fillText('−2', padLeft - 5, yBottom);
+
+      // Tiny inline legend
+      ctx.textAlign = 'left';
+      ctx.fillStyle = 'rgba(196, 108, 42, 0.94)';
+      ctx.fillText('● E(t)', padLeft + 4, padTop + 5);
+      ctx.fillStyle = 'rgba(46, 98, 86, 0.88)';
+      ctx.fillText('--- upright (0)', padLeft + 48, padTop + 5);
+
+      if (count >= 2) {
+        // Warm brass/copper gradient fill down to bottom valley (-2)
+        const grad = ctx.createLinearGradient(0, yZero, 0, yBottom);
+        grad.addColorStop(0, 'rgba(204, 124, 48, 0.22)');
+        grad.addColorStop(1, 'rgba(204, 124, 48, 0.02)');
+
+        ctx.beginPath();
+        ctx.moveTo(xStart, yBottom);
+        let lastX = xStart;
+        let lastY = yBottom;
+        for (let i = 0; i < count; i++) {
+          const e = energyBuf[(startIdx + i) % capacity];
+          const x = xStart + i * stepX;
+          const y = mapY(e);
+          ctx.lineTo(x, y);
+          lastX = x;
+          lastY = y;
+        }
+        ctx.lineTo(lastX, yBottom);
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        // Crisp energy trajectory line
+        ctx.beginPath();
+        for (let i = 0; i < count; i++) {
+          const e = energyBuf[(startIdx + i) % capacity];
+          const x = xStart + i * stepX;
+          const y = mapY(e);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = 'rgba(196, 104, 40, 0.94)';
+        ctx.lineWidth = 1.85;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+
+        // Live energy bead glow
+        const glow = ctx.createRadialGradient(lastX, lastY, 0, lastX, lastY, 8);
+        glow.addColorStop(0, 'rgba(208, 114, 42, 0.48)');
+        glow.addColorStop(1, 'rgba(208, 114, 42, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(lastX, lastY, 8, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#c46828';
+        ctx.beginPath();
+        ctx.arc(lastX, lastY, 2.7, 0, Math.PI * 2);
         ctx.fill();
       }
 

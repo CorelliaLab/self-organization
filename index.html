@@ -57,6 +57,16 @@
           <span class="world-dot world-dot--city" aria-hidden="true"></span>
           Living City
         </button>
+        <button
+          type="button"
+          id="world-btn-pendulum"
+          class="world-tab"
+          data-world="pendulum"
+          aria-pressed="false"
+        >
+          <span class="world-dot world-dot--pendulum" aria-hidden="true"></span>
+          Pendulum
+        </button>
       </nav>
 
       <!-- Right Column: Crisp Frosted Glass Analytical Cards -->
@@ -76,8 +86,15 @@
                 aria-label="Graph view mode"
                 hidden
               >
-                <button type="button" class="trace-toggle-btn is-active" data-mode="flow">Flow</button>
-                <button type="button" class="trace-toggle-btn" data-mode="popcap">
+                <button
+                  type="button"
+                  id="trace-btn-primary"
+                  class="trace-toggle-btn is-active"
+                  data-mode="flow"
+                >
+                  Flow
+                </button>
+                <button type="button" id="trace-btn-secondary" class="trace-toggle-btn" data-mode="popcap">
                   Pop / Cap
                 </button>
               </div>

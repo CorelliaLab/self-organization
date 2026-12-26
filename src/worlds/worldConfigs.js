@@ -1,12 +1,14 @@
 import { FluidRudderSim } from '../sim/fluidRudderSim.js';
 import { CityGrowthSim } from '../sim/cityGrowthSim.js';
+import { PendulumSim } from '../sim/pendulumSim.js';
 import { PRESETS as STREAM_PRESETS } from '../sim/presets.js';
 import { OceanScene } from '../views/oceanScene.js';
 import { CityScene } from '../views/cityScene.js';
+import { PendulumScene } from '../views/pendulumScene.js';
 
 // Unified Multi-Demo World Registry
 // -----------------------------------------------------------------------------
-// Connects distinct physical/social worlds onto the exact same 2D sensor trace
+// Connects distinct physical/social/control worlds onto the exact same 2D sensor trace
 // and 3D Phase Manifold so audiences experience universal self-organization directly.
 
 const CITY_PRESETS = {
@@ -68,7 +70,87 @@ const CITY_PRESETS = {
   },
 };
 
-export const WORLD_ORDER = ['stream', 'city'];
+const PENDULUM_PRESETS = {
+  laminar: {
+    label: 'Balanced',
+    gridCount: 1.2,       // 1.2 m brass pendulum rod
+    rudderSpacing: 0.6,   // 0.6 kg solid brass head
+    rudderSize: 0.72,     // Lyapunov energy gain k_E
+    stiffness: 10,        // 10 ms crisp feedback
+    current: 0.06,        // Light pivot damping
+    flowAngle: 14.0,      // 14 m/s^2 motor limit -> 2-3 rhythmic pumps then upright LQR lock!
+    swingUpEnabled: true,
+    catchEnabled: true,
+    energyTargetNorm: 0.0,
+    trackSpring: 0.42,
+    trackHarmonicAmp: 0.0,
+    trackHarmonicFreq: 0.0,
+    initTheta: Math.PI - 0.14,
+    initOmega: 0.0,
+    warmupSteps: 0,
+    preSampleFrames: 0,
+  },
+  periodic: {
+    label: 'Pumping',
+    gridCount: 1.2,
+    rudderSpacing: 0.6,
+    rudderSize: 0.44,
+    stiffness: 10,
+    current: 0.08,
+    flowAngle: 10.0,
+    swingUpEnabled: true,
+    catchEnabled: false,
+    energyTargetNorm: -1.35, // Graceful ~68° rhythmic Lyapunov limit cycle -> pure Periodic Orbit!
+    trackSpring: 0.65,
+    trackHarmonicAmp: 0.0,
+    trackHarmonicFreq: 0.0,
+    initTheta: Math.PI - 0.85,
+    initOmega: 0.0,
+    warmupSteps: 550,
+    preSampleFrames: 210,
+  },
+  quasi: {
+    label: 'Modulated',
+    gridCount: 1.2,
+    rudderSpacing: 0.6,
+    rudderSize: 0.34,
+    stiffness: 15,
+    current: 0.08,
+    flowAngle: 12.0,
+    swingUpEnabled: true,
+    catchEnabled: false,
+    energyTargetNorm: -0.92,
+    trackSpring: 0.50,
+    // Golden-ratio incommensurate rail modulation -> crisp Quasi-Periodic torus!
+    trackHarmonicAmp: 2.1,
+    trackHarmonicFreq: 1.618 * Math.sqrt(9.81 / 1.2) * 0.48,
+    initTheta: Math.PI - 0.70,
+    initOmega: 0.0,
+    warmupSteps: 480,
+    preSampleFrames: 210,
+  },
+  chaotic: {
+    label: 'Tumbling',
+    gridCount: 1.1,
+    rudderSpacing: 0.8,
+    rudderSize: 0.25,
+    stiffness: 160,          // 160 ms feedback lag right across the upright separatrix!
+    current: 0.03,
+    flowAngle: 18.0,
+    swingUpEnabled: true,
+    catchEnabled: false,
+    energyTargetNorm: -0.05, // Knife-edge homoclinic separatrix chaos (360° flips + reversals)!
+    trackSpring: 0.40,
+    trackHarmonicAmp: 12.5,
+    trackHarmonicFreq: 2.45,
+    initTheta: 0.45,
+    initOmega: 0.0,
+    warmupSteps: 360,
+    preSampleFrames: 190,
+  },
+};
+
+export const WORLD_ORDER = ['stream', 'city', 'pendulum'];
 
 export const WORLDS = {
   stream: {
@@ -87,7 +169,7 @@ export const WORLDS = {
     resetTitle: 'Clear the manifold trail and trace history',
     resetClearsWorld: false,
     showTimeline: false,
-    hasPopCapToggle: false,
+    traceToggle: null,
     defaultTraceMode: 'flow',
     hasPaceControl: false,
     muteSpacingWhenSingle: true,
@@ -147,7 +229,10 @@ export const WORLDS = {
     resetTitle: 'Reset back to Year 1820 lush green island & tiny pioneer outpost',
     resetClearsWorld: true,
     showTimeline: true,
-    hasPopCapToggle: true,
+    traceToggle: {
+      primary: { mode: 'flow', label: 'Flow' },
+      secondary: { mode: 'popcap', label: 'Pop / Cap' },
+    },
     defaultTraceMode: 'flow',
     hasPaceControl: true,
     muteSpacingWhenSingle: false,
@@ -217,5 +302,93 @@ export const WORLDS = {
     },
     createSim: () => new CityGrowthSim(72, 36),
     createScene: (container, sim, callbacks) => new CityScene(container, sim, callbacks),
+  },
+
+  pendulum: {
+    id: 'pendulum',
+    navLabel: 'Pendulum',
+    subtitle: 'Inverted pendulum & Lyapunov energy shaping',
+    hint: 'Drag brass pendulum head to reposition · Drag scene to orbit',
+    ariaScene: 'Interactive 3D cart-pole inverted pendulum with Lyapunov swing-up control',
+    traceLabel: 'Pendulum',
+    barrierPlaceLabel: 'Swing Up',
+    barrierParkLabel: 'Free Swing',
+    barrierTitle:
+      'Engage Åström–Furuta Lyapunov energy-shaping swing-up & upright catch, or release into passive free-swing',
+    disturbLabel: 'Nudge',
+    disturbTitle: 'Deliver a physical tap to the brass pendulum head',
+    resetLabel: 'Drop',
+    resetTitle: 'Drop the pendulum hanging down and clear trail to replay Lyapunov swing-up',
+    resetClearsWorld: true,
+    onResetWorld: (sim) => sim.dropHanging(false),
+    showTimeline: false,
+    traceToggle: {
+      primary: { mode: 'flow', label: 'Angle' },
+      secondary: { mode: 'energy', label: 'Energy' },
+    },
+    defaultTraceMode: 'flow',
+    hasPaceControl: false,
+    muteSpacingWhenSingle: false,
+    stepsPerFrame: 5,
+    sliderConfig: {
+      count: {
+        label: 'Length',
+        min: 0.6,
+        max: 2.2,
+        step: 0.1,
+        isFloat: true,
+        format: (v) => `${Number(v).toFixed(1)} m`,
+      },
+      spacing: {
+        label: 'Bob Mass',
+        min: 0.2,
+        max: 2.0,
+        step: 0.1,
+        format: (v) => `${Number(v).toFixed(1)} kg`,
+      },
+      size: {
+        label: 'Energy Gain',
+        min: 0.00,
+        max: 1.00,
+        step: 0.02,
+        format: (v) => Number(v).toFixed(2),
+      },
+      stiffness: {
+        label: 'Control Lag',
+        min: 0,
+        max: 320,
+        step: 5,
+        format: (v) => `${Math.round(v)} ms`,
+      },
+      current: {
+        label: 'Damping',
+        min: 0.00,
+        max: 0.40,
+        step: 0.01,
+        format: (v) => Number(v).toFixed(2),
+      },
+      angle: {
+        label: 'Motor Limit',
+        min: 2.0,
+        max: 22.0,
+        step: 0.5,
+        isDegrees: false,
+        format: (v) => `${Number(v).toFixed(1)}`,
+      },
+    },
+    presets: PENDULUM_PRESETS,
+    defaultPreset: 'laminar',
+    isBarrierActive: (sim) => Boolean(sim.isSwingUpCatchActive && sim.isSwingUpCatchActive()),
+    parkBarrier: () => {},
+    toggleBarrier: (sim, scene) => {
+      sim.toggleSwingUp();
+      scene.triggerRippleVisual();
+    },
+    triggerShock: (sim, scene) => {
+      sim.injectDisturbance();
+      scene.triggerRippleVisual();
+    },
+    createSim: () => new PendulumSim(),
+    createScene: (container, sim, callbacks) => new PendulumScene(container, sim, callbacks),
   },
 };
