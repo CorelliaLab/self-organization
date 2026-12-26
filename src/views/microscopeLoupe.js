@@ -229,7 +229,7 @@ export class MicroscopeLoupe {
     this.leaderDot.setAttribute('cy', y1.toFixed(1));
   }
 
-  _stepGasEnsemble(list, activeCount, stepDt, targetSpeed, windX, windY, minCollisionD) {
+  _stepGasEnsemble(list, activeCount, stepDt, targetSpeed, windX, windY, minCollisionD, swirlDTheta = 0) {
     // 1. Pairwise elastic 2D hard-sphere collisions (uniform kinetic spread, zero clumping!)
     for (let i = 0; i < activeCount; i++) {
       const a = list[i];
@@ -242,13 +242,11 @@ export class MicroscopeLoupe {
           const d = Math.sqrt(d2);
           const nx = dx / d;
           const ny = dy / d;
-          // Separate overlap cleanly
           const overlap = (minCollisionD - d) * 0.52;
           a.x -= nx * overlap;
           a.y -= ny * overlap;
           b.x += nx * overlap;
           b.y += ny * overlap;
-          // Elastic normal velocity exchange
           const rvx = a.vx - b.vx;
           const rvy = a.vy - b.vy;
           const vn = rvx * nx + rvy * ny;
@@ -257,7 +255,6 @@ export class MicroscopeLoupe {
             a.vy -= vn * ny;
             b.vx += vn * nx;
             b.vy += vn * ny;
-            // Spin kick on collision
             a.angVel += (this._rng() - 0.5) * 3.0;
             b.angVel += (this._rng() - 0.5) * 3.0;
           }
@@ -265,17 +262,32 @@ export class MicroscopeLoupe {
       }
     }
 
-    // 2. Thermostat speed regulation + seamless periodic toroidal circular wrap-around
+    const hasSwirl = Math.abs(swirlDTheta) > 1e-5;
+    const cosS = hasSwirl ? Math.cos(swirlDTheta) : 1.0;
+    const sinS = hasSwirl ? Math.sin(swirlDTheta) : 0.0;
+
+    // 2. Thermostat speed regulation + Cauchy-Stokes eddy swirl + periodic circular wrap-around
     for (let i = 0; i < activeCount; i++) {
       const m = list[i];
-      // Gentle thermal kick & Maxwell-Boltzmann speed relaxation toward targetSpeed
       const sp = Math.hypot(m.vx, m.vy) + 1e-4;
       const desiredSp = targetSpeed * (0.72 + ((i * 29) % 7) * 0.095);
       const scaleRate = 1.0 + (desiredSp / sp - 1.0) * Math.min(1.0, stepDt * 3.2);
       m.vx = m.vx * scaleRate + (this._rng() - 0.5) * targetSpeed * 0.9 * stepDt;
       m.vy = m.vy * scaleRate + (this._rng() - 0.5) * targetSpeed * 0.9 * stepDt;
 
-      // Advect with macroscopic gas wind cleanly via wrap (NEVER wall-trapped!)
+      // Exact area-preserving rigid vortex rotation in canvas space (+dTheta = clockwise!)
+      if (hasSwirl) {
+        const rx = m.x * cosS - m.y * sinS;
+        const ry = m.x * sinS + m.y * cosS;
+        m.x = rx;
+        m.y = ry;
+        const rvx = m.vx * cosS - m.vy * sinS;
+        const rvy = m.vx * sinS + m.vy * cosS;
+        m.vx = rvx;
+        m.vy = rvy;
+        m.ang += swirlDTheta;
+      }
+
       m.x += (m.vx + windX) * stepDt;
       m.y += (m.vy + windY) * stepDt;
       m.ang += m.angVel * stepDt;
@@ -283,13 +295,11 @@ export class MicroscopeLoupe {
 
       const r = Math.hypot(m.x, m.y);
       if (r > 1.04) {
-        // Re-enter cleanly across opposite aperture rim with slight tangent spread (prevents corner traps!)
         const nx = m.x / r;
         const ny = m.y / r;
         const tang = (this._rng() - 0.5) * 0.24;
         m.x = (-nx + -ny * tang) * 0.98;
         m.y = (-ny + nx * tang) * 0.98;
-        // Clamp entry slightly inside disk
         const rNew = Math.hypot(m.x, m.y);
         if (rNew > 0.99) {
           m.x *= 0.98 / rNew;
@@ -321,6 +331,7 @@ export class MicroscopeLoupe {
       saltFrac,
       localVx,
       localVy,
+      localCurl = 0,
       manifoldEnergy = 0,
     } = meta;
 
@@ -332,7 +343,6 @@ export class MicroscopeLoupe {
     // Reset trails cleanly when probe jumps across the waterline into a new medium
     if (this._lastMedium !== medium) {
       if (medium === 'ice') {
-        // Snap lattice crisply when switching directly into solid crystal
         for (let i = 0; i < N_LIQUID_MAX; i++) {
           const m = this.waters[i];
           if (solidFrac > 0.92) {
@@ -394,6 +404,10 @@ export class MicroscopeLoupe {
     if (!isPaused) {
       const stepDt = Math.min(0.036, dt || 0.016);
       const energyGain = clamp(manifoldEnergy, 0.0, 1.4);
+      // Exact Cauchy-Stokes solid-body vortex angular step in canvas space (+dTheta = clockwise!)
+      // localCurl < 0 means clockwise eddy -> swirlOmega < 0 -> swirlDTheta > 0 (exact CW spin!)
+      const swirlOmega = clamp(localCurl * 28.0, -3.2, 3.2);
+      const swirlDTheta = -swirlOmega * stepDt;
 
       if (inHeadspace) {
         // HEADSPACE GAS DYNAMICS: Dry Air (N2/O2), Humid Air, or Energetic Steam!
@@ -405,33 +419,41 @@ export class MicroscopeLoupe {
               ? clamp(Math.round(steamFrac * 14), 1, 3)
               : 0;
 
-        // Molecular speed scales faithfully with sqrt(Kelvin) AND Phase Manifold energy!
         const tempFactor = Math.sqrt(clamp((temp + 273.15) / 293.15, 0.72, 1.55));
         const airSpeed = (0.34 + energyGain * 0.72) * tempFactor;
         const steamSpeed = (1.15 + energyGain * 1.15) * tempFactor;
 
-        // Subtle wind advection (kept clean via toroidal wrap — NEVER corner-clumps!)
-        const windX = clamp(localVx * 0.55, -0.75, 0.75);
-        const windY = clamp(-localVy * 0.55, -0.75, 0.75);
+        const windX = clamp(localVx * 0.75, -0.85, 0.85);
+        const windY = clamp(-localVy * 0.75, -0.85, 0.85);
 
         if (nAirActive > 0) {
-          this._stepGasEnsemble(this.airMols, nAirActive, stepDt, airSpeed, windX * 0.65, windY * 0.65, 0.25);
+          this._stepGasEnsemble(this.airMols, nAirActive, stepDt, airSpeed, windX * 0.65, windY * 0.65, 0.25, swirlDTheta * 0.55);
         }
         if (nSteamActive > 0) {
-          this._stepGasEnsemble(this.steamMols, nSteamActive, stepDt, steamSpeed, windX, windY, 0.27);
+          this._stepGasEnsemble(this.steamMols, nSteamActive, stepDt, steamSpeed, windX, windY, 0.27, swirlDTheta * 0.75);
         }
       } else {
         // CONDENSED PHASE DYNAMICS: Hexagonal Ice Ih -> Melting -> Liquid -> Boiling Water!
         const isPureIce = medium === 'ice' && solidFrac > 0.92;
         const isBoiling = medium === 'boiling';
         const thermalNorm = clamp((temp + 25.0) / 130.0, 0.0, 1.15);
+        const liqSwirlDTheta = isPureIce ? 0.0 : swirlDTheta * liquidFrac;
+        const hasLiqSwirl = Math.abs(liqSwirlDTheta) > 1e-5;
+        const cosS = hasLiqSwirl ? Math.cos(liqSwirlDTheta) : 1.0;
+        const sinS = hasLiqSwirl ? Math.sin(liqSwirlDTheta) : 0.0;
 
         // Step dissolved Na+ / Cl- salt ions when Salt > 0%
         for (let k = 0; k < activeIons; k++) {
           const ion = this.ions[k];
           const mob = isPureIce ? 0.04 : 0.45 + energyGain * 0.45;
-          ion.vx += ((this._rng() - 0.5) * 1.4 * thermalNorm + localVx * 0.45 - ion.vx * 2.0) * stepDt * mob * 3.5;
-          ion.vy += ((this._rng() - 0.5) * 1.4 * thermalNorm - localVy * 0.45 - ion.vy * 2.0) * stepDt * mob * 3.5;
+          ion.vx += ((this._rng() - 0.5) * 1.4 * thermalNorm + localVx * 0.85 - ion.vx * 2.0) * stepDt * mob * 3.5;
+          ion.vy += ((this._rng() - 0.5) * 1.4 * thermalNorm - localVy * 0.85 - ion.vy * 2.0) * stepDt * mob * 3.5;
+          if (hasLiqSwirl) {
+            const rx = ion.x * cosS - ion.y * sinS;
+            const ry = ion.x * sinS + ion.y * cosS;
+            ion.x = rx;
+            ion.y = ry;
+          }
           ion.x += ion.vx * stepDt;
           ion.y += ion.vy * stepDt;
           const r = Math.hypot(ion.x, ion.y);
@@ -530,16 +552,16 @@ export class MicroscopeLoupe {
           }
 
           if (liquidFrac > 0.08) {
-            // Dense tumbling Liquid / furiously agitating Boiling Water synced tightly with Phase Manifold!
+            // Dense tumbling Liquid / furiously agitating Boiling Water synced tightly with Probe Arrow & Curl!
             const boilKick = isBoiling ? 2.4 + boilIntensity * 3.8 : 0.0;
-            const jitter = 0.65 + thermalNorm * 1.45 + energyGain * 2.15 + boilKick;
-            const flowGain = isBoiling ? 0.85 : 0.72;
-            const drag = isBoiling ? 1.85 : 2.85;
+            const jitter = 0.55 + thermalNorm * 1.25 + energyGain * 1.95 + boilKick;
+            const flowGain = isBoiling ? 1.25 : 1.75;
+            const drag = isBoiling ? 1.85 : 2.65;
 
             m.vx += ((this._rng() - 0.5) * jitter + localVx * flowGain - m.vx * drag) * stepDt * liquidFrac;
             m.vy += ((this._rng() - 0.5) * jitter - localVy * flowGain - m.vy * drag) * stepDt * liquidFrac;
             m.angVel +=
-              ((this._rng() - 0.5) * (3.2 + energyGain * 4.5 + boilKick * 2.8) - m.angVel * 2.2) *
+              ((this._rng() - 0.5) * (2.8 + energyGain * 4.0 + boilKick * 2.8) - m.angVel * 2.2) *
               stepDt *
               liquidFrac;
 
@@ -596,12 +618,26 @@ export class MicroscopeLoupe {
             }
           }
 
-          const maxSp = isPureIce ? 0.18 : isBoiling ? 2.2 : 0.72 + energyGain * 0.85;
+          const maxSp = isPureIce ? 0.18 : isBoiling ? 2.2 : 0.85 + energyGain * 0.95;
           const sp = Math.hypot(m.vx, m.vy);
           if (sp > maxSp) {
             m.vx = (m.vx / sp) * maxSp;
             m.vy = (m.vy / sp) * maxSp;
           }
+
+          // Exact area-preserving Cauchy-Stokes vortex rotation (swirls molecules cleanly in eddy cores!)
+          if (hasLiqSwirl) {
+            const rx = m.x * cosS - m.y * sinS;
+            const ry = m.x * sinS + m.y * cosS;
+            m.x = rx;
+            m.y = ry;
+            const rvx = m.vx * cosS - m.vy * sinS;
+            const rvy = m.vx * sinS + m.vy * cosS;
+            m.vx = rvx;
+            m.vy = rvy;
+            m.ang += liqSwirlDTheta;
+          }
+
           m.x += m.vx * stepDt;
           m.y += m.vy * stepDt;
           m.ang += m.angVel * stepDt;

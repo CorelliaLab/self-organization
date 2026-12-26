@@ -100,6 +100,11 @@ function getTraceMeta() {
   return null;
 }
 
+function sampleTraceSignal(gx, gy) {
+  if (!sim) return 0;
+  return typeof sim.sampleTraceVy === 'function' ? sim.sampleTraceVy(gx, gy) : sim.sampleVy(gx, gy);
+}
+
 function syncTraceReadingNow() {
   if (!sim || !worldScene || !activeWorld) return;
   const mode = worldTraceModes[activeWorld.id] || activeWorld.defaultTraceMode || 'flow';
@@ -122,7 +127,7 @@ function syncTraceReadingNow() {
     const sign = deg > 0 ? '+' : deg < 0 ? '−' : ' ';
     traceReading.textContent = `${sign}${Math.abs(deg)}°`;
   } else {
-    const disp = sim.sampleVy(worldScene.probeGx, worldScene.probeGy) * 45.0;
+    const disp = sampleTraceSignal(worldScene.probeGx, worldScene.probeGy) * 45.0;
     const clean = Math.abs(disp) < 0.005 ? 0 : disp;
     const sign = clean > 0 ? '+' : clean < 0 ? '−' : ' ';
     traceReading.textContent = `${sign}${Math.abs(clean).toFixed(2)}`;
@@ -149,6 +154,7 @@ function syncTraceModeUI() {
   traceView.setDisplayOptions({
     showTimeline: Boolean(activeWorld.showTimeline),
     mode,
+    verticalAxis: activeWorld.id === 'phase',
   });
   if (activeWorld.showTimeline && sim && sim.simYear !== undefined) {
     traceCalendar.textContent = formatCalendarDate(sim.simYear);
@@ -318,12 +324,14 @@ function applyPreset(key) {
   for (let i = 0; i < preSample; i++) {
     for (let s = 0; s < stepsPerFrame; s++) sim.step();
     const vy = sim.sampleVy(worldScene.probeGx, worldScene.probeGy);
-    traceView.push(vy, getTraceMeta());
+    const traceVal = sampleTraceSignal(worldScene.probeGx, worldScene.probeGy);
+    traceView.push(traceVal, getTraceMeta());
     manifoldView.push(vy);
   }
   if (preSample === 0 && (activeWorld.showTimeline || activeWorld.traceToggle)) {
     const vy = sim.sampleVy(worldScene.probeGx, worldScene.probeGy);
-    traceView.push(vy, getTraceMeta());
+    const traceVal = sampleTraceSignal(worldScene.probeGx, worldScene.probeGy);
+    traceView.push(traceVal, getTraceMeta());
     manifoldView.push(vy);
   }
   manifoldView._updateRegimeIndicator();
@@ -356,7 +364,9 @@ function switchWorld(worldId, useWorldDefaultPreset = false) {
 
   worldScene = nextWorld.createScene(sceneContainer, sim, {
     onProbeMove(gx, gy) {
-      if (Math.hypot(gx - lastProbeClearX, gy - lastProbeClearY) > 4.0) {
+      const clearDist = activeWorld.id === 'phase' ? 1.4 : 4.0;
+      if (Math.hypot(gx - lastProbeClearX, gy - lastProbeClearY) > clearDist) {
+        if (sim && '_probeTraceVySmooth' in sim) sim._probeTraceVySmooth = undefined;
         traceView.clear();
         manifoldView.clear();
         lastProbeClearX = gx;
@@ -519,7 +529,8 @@ btnClearTrail.addEventListener('click', () => {
   manifoldView.clear();
   if (activeWorld && (activeWorld.showTimeline || activeWorld.traceToggle)) {
     const vy = sim.sampleVy(worldScene.probeGx, worldScene.probeGy);
-    traceView.push(vy, getTraceMeta());
+    const traceVal = sampleTraceSignal(worldScene.probeGx, worldScene.probeGy);
+    traceView.push(traceVal, getTraceMeta());
     manifoldView.push(vy);
   }
   traceView.render();
@@ -595,7 +606,8 @@ function animate(now) {
         if (stepsSinceSample >= stride) {
           stepsSinceSample = 0;
           probeVy = sim.sampleVy(worldScene.probeGx, worldScene.probeGy);
-          traceView.push(probeVy, getTraceMeta());
+          const traceVal = sampleTraceSignal(worldScene.probeGx, worldScene.probeGy);
+          traceView.push(traceVal, getTraceMeta());
           manifoldView.push(probeVy);
           sampled = true;
         }
@@ -612,13 +624,14 @@ function animate(now) {
         manifoldView.render();
       }
     } else {
-      // Woodland Stream & Pendulum cadence
+      // Woodland Stream, Pendulum & Phase Change cadence
       const steps = activeWorld.stepsPerFrame ?? 5;
       for (let s = 0; s < steps; s++) {
         sim.step();
       }
       probeVy = sim.sampleVy(worldScene.probeGx, worldScene.probeGy);
-      traceView.push(probeVy, getTraceMeta());
+      const traceVal = sampleTraceSignal(worldScene.probeGx, worldScene.probeGy);
+      traceView.push(traceVal, getTraceMeta());
       manifoldView.push(probeVy);
       traceView.render();
       manifoldView.render();

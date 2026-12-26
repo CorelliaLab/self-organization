@@ -35,6 +35,7 @@ export class TraceView {
 
     // Display configuration (defaults preserve Woodland Stream 100% identically!)
     this.showTimeline = false;
+    this.verticalAxis = false;
     this.mode = 'flow'; // 'flow' | 'popcap' | 'energy' | 'order' | 'phase'
 
     // Smoothly adapting vertical scale with a physical floor so laminar stays genuinely flat
@@ -49,9 +50,10 @@ export class TraceView {
     this.resize();
   }
 
-  setDisplayOptions({ showTimeline, mode } = {}) {
+  setDisplayOptions({ showTimeline, mode, verticalAxis } = {}) {
     if (showTimeline !== undefined) this.showTimeline = !!showTimeline;
     if (mode !== undefined) this.mode = mode;
+    if (verticalAxis !== undefined) this.verticalAxis = !!verticalAxis;
     if (this.calendarEl) {
       this.calendarEl.hidden = !this.showTimeline;
     }
@@ -720,9 +722,9 @@ export class TraceView {
     ctx.font = '500 9.5px "JetBrains Mono", monospace';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
-    ctx.fillText('+', padLeft - 7, padTop + plotH * 0.18);
+    ctx.fillText(this.verticalAxis ? '↑' : '+', padLeft - 7, padTop + plotH * 0.18);
     ctx.fillText('0', padLeft - 7, midY);
-    ctx.fillText('−', padLeft - 7, padTop + plotH * 0.82);
+    ctx.fillText(this.verticalAxis ? '↓' : '−', padLeft - 7, padTop + plotH * 0.82);
 
     if (count < 2) {
       ctx.restore();

@@ -246,6 +246,7 @@ export class PhaseChangeSim {
     this.sloshVel = 0.0;
     this.sloshPhase = 0.0;
     this._probeVySmooth = 0.0;
+    this._probeTraceVySmooth = 0.0;
     this._probeActivitySmooth = 0.0;
 
     const baseTemp = (fromAmbient ? this.rudderSpacing : 20.0) + initTempOffset;
@@ -804,7 +805,63 @@ export class PhaseChangeSim {
     );
   }
 
-  // Bipolar local convective velocity oscillation at Microscope Probe (drives TraceView & ManifoldView!)
+  // Central-difference fluid vorticity (curl: ω = ∂vy/∂x - ∂vx/∂y) at probe
+  // Sign convention (x right, y up): ω < 0 = clockwise eddy, ω > 0 = counterclockwise eddy!
+  sampleCurl(gx = this.nx * 0.44, gy = this.ny * 0.36) {
+    const surfaceGy = this.surfaceGyAt(gx);
+    const inHeadspace = this.waterSurfaceFrac < 0.015 || gy > surfaceGy + 0.30;
+
+    if (!inHeadspace) {
+      const solidF = this._sampleBilinear(this.solid, gx, Math.min(gy, Math.max(0.5, surfaceGy - 0.15)));
+      if (solidF > 0.85 || this.globalIceFrac >= 0.985) return 0.0;
+    } else if (this.globalIceFrac >= 0.96 && !this.lampOn && !this.chillRodActive) {
+      return 0.0;
+    }
+
+    const h = 1.0;
+    const xL = clamp(gx - h, 0.5, this.nx - 1.5);
+    const xR = clamp(gx + h, 0.5, this.nx - 1.5);
+    const yLo = inHeadspace ? Math.max(surfaceGy + 0.4, 0.5) : 0.5;
+    const yHi = inHeadspace ? this.ny - 1.5 : Math.max(1.0, surfaceGy - 0.2);
+    const yD = clamp(gy - h, yLo, yHi);
+    const yU = clamp(gy + h, yLo, yHi);
+    const dx = Math.max(0.5, xR - xL);
+    const dy = Math.max(0.5, yU - yD);
+
+    const dVyDx = (this._sampleBilinear(this.vy, xR, gy) - this._sampleBilinear(this.vy, xL, gy)) / dx;
+    const dVxDy = (this._sampleBilinear(this.vx, gx, yU) - this._sampleBilinear(this.vx, gx, yD)) / dy;
+    return dVyDx - dVxDy;
+  }
+
+  // True signed vertical flow velocity vy(t) WITH DC offset for the linear 2D PROBE trace!
+  // Matches the 3D probe arrow 1-to-1: '+' = rising upward plume, '-' = sinking downward current, '0' = horizontal or eddy core!
+  sampleTraceVy(gx = this.nx * 0.44, gy = this.ny * 0.36) {
+    const surfaceGy = this.surfaceGyAt(gx);
+    const inHeadspace = this.waterSurfaceFrac < 0.015 || gy > surfaceGy + 0.30;
+
+    if (!inHeadspace) {
+      const solidF = this._sampleBilinear(this.solid, gx, Math.min(gy, Math.max(0.5, surfaceGy - 0.15)));
+      if ((solidF > 0.94 || this.globalIceFrac >= 0.985) && Math.abs(this.sloshVel) < 0.08) {
+        this._probeTraceVySmooth = (this._probeTraceVySmooth || 0) * 0.80;
+        if (Math.abs(this._probeTraceVySmooth) < 1e-4) this._probeTraceVySmooth = 0.0;
+        return this._probeTraceVySmooth;
+      }
+    } else if (this.globalIceFrac >= 0.96 && !this.lampOn && !this.chillRodActive) {
+      this._probeTraceVySmooth = (this._probeTraceVySmooth || 0) * 0.80;
+      if (Math.abs(this._probeTraceVySmooth) < 1e-4) this._probeTraceVySmooth = 0.0;
+      return this._probeTraceVySmooth;
+    }
+
+    const sampleGy = inHeadspace
+      ? Math.max(surfaceGy + 0.55, gy)
+      : Math.min(gy, Math.max(0.5, surfaceGy - 0.15));
+    const rawVy = this._sampleBilinear(this.vy, gx, sampleGy) * 0.25;
+    if (this._probeTraceVySmooth === undefined) this._probeTraceVySmooth = rawVy;
+    else this._probeTraceVySmooth += (rawVy - this._probeTraceVySmooth) * 0.34;
+    return this._probeTraceVySmooth;
+  }
+
+  // Centered local convective velocity oscillation at Microscope Probe (drives 3D ManifoldView cleanly!)
   sampleVy(gx = this.nx * 0.44, gy = this.ny * 0.36) {
     const surfaceGy = this.surfaceGyAt(gx);
     const inHeadspace = this.waterSurfaceFrac < 0.015 || gy > surfaceGy + 0.30;
@@ -824,19 +881,27 @@ export class PhaseChangeSim {
       return this._probeVySmooth;
     }
 
-    const rawVy = this._sampleBilinear(this.vy, gx, gy);
-    const meanVy = this._sampleBilinear(this.vyMean, gx, gy);
+    const sampleGy = inHeadspace
+      ? Math.max(surfaceGy + 0.55, gy)
+      : Math.min(gy, Math.max(0.5, surfaceGy - 0.15));
+    const rawVy = this._sampleBilinear(this.vy, gx, sampleGy);
+    const meanVy = this._sampleBilinear(this.vyMean, gx, sampleGy);
     const acVy = (rawVy - meanVy) * 0.25;
     this._probeVySmooth += (acVy - this._probeVySmooth) * 0.30;
 
-    const rawVx = this._sampleBilinear(this.vx, gx, gy);
-    const instAct = clamp(Math.abs(this._probeVySmooth) * 2.8 + Math.hypot(rawVx, rawVy) * 0.55, 0.0, 1.5);
+    const rawVx = this._sampleBilinear(this.vx, gx, sampleGy);
+    const curl = this.sampleCurl(gx, gy);
+    const instAct = clamp(
+      Math.abs(this._probeVySmooth) * 2.8 + Math.hypot(rawVx, rawVy) * 0.55 + Math.abs(curl) * 1.6,
+      0.0,
+      1.5
+    );
     this._probeActivitySmooth += (instAct - this._probeActivitySmooth) * 0.16;
 
     return this._probeVySmooth;
   }
 
-  // Rich region-aware molecular & thermodynamic readout for TraceView ('phase' mode) & Microscope Loupe!
+  // Rich region-aware molecular, vector-flow & vorticity readout for TraceView, Probe Arrow & Microscope!
   samplePhaseMeta(gx = this.nx * 0.44, gy = this.ny * 0.36) {
     const surfaceGy = this.surfaceGyAt(gx);
     const inHeadspace = this.waterSurfaceFrac < 0.015 || gy > surfaceGy + 0.30;
@@ -848,6 +913,7 @@ export class PhaseChangeSim {
     let temp = this._sampleBilinear(this.T, gx, sampleGy);
     const localVx = this._sampleBilinear(this.vx, gx, sampleGy);
     const localVy = this._sampleBilinear(this.vy, gx, sampleGy);
+    const localCurl = this.sampleCurl(gx, gy);
     const saltFrac = clamp(this.rudderSize / 100.0, 0, 1);
     const meltPoint = this.meltPoint;
     const boilPoint = this.boilPoint;
@@ -869,6 +935,7 @@ export class PhaseChangeSim {
       return {
         medium,
         inHeadspace: true,
+        verticalAxis: true,
         temp,
         meltPoint,
         boilPoint,
@@ -883,6 +950,7 @@ export class PhaseChangeSim {
         saltFrac: 0.0,
         localVx,
         localVy,
+        localCurl,
         probeSignal: this._probeVySmooth,
         manifoldEnergy,
       };
@@ -941,6 +1009,7 @@ export class PhaseChangeSim {
     return {
       medium,
       inHeadspace: false,
+      verticalAxis: true,
       temp,
       meltPoint,
       boilPoint,
@@ -955,6 +1024,7 @@ export class PhaseChangeSim {
       saltFrac,
       localVx: medium === 'ice' ? 0.0 : localVx,
       localVy: medium === 'ice' ? 0.0 : localVy,
+      localCurl: medium === 'ice' ? 0.0 : localCurl,
       probeSignal: this._probeVySmooth,
       manifoldEnergy,
     };

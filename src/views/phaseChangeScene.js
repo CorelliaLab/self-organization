@@ -1414,36 +1414,107 @@ export class PhaseChangeScene {
 
   _initMicroscopeProbe() {
     this.probeGroup = new THREE.Group();
+    this._probeSpinAngle = 0.0;
+    this._probeArrowAngle = Math.PI * 0.5;
+    this._probeArrowLen = 0.0;
 
+    // 1. Sleek machined brass optical reticle bezel (sits on z=0 midplane with zero parallax!)
     const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(0.23, 0.026, 12, 28),
+      new THREE.TorusGeometry(0.22, 0.024, 12, 32),
       new THREE.MeshStandardMaterial({
-        color: 0xd4aa60,
+        color: 0xd9b066,
+        emissive: 0x5c4218,
+        emissiveIntensity: 0.35,
         roughness: 0.22,
         metalness: 0.88,
+        depthTest: false,
       })
     );
+    ring.renderOrder = 12;
     this.probeGroup.add(ring);
 
     const lensCore = new THREE.Mesh(
-      new THREE.SphereGeometry(0.082, 14, 12),
+      new THREE.SphereGeometry(0.068, 14, 12),
       new THREE.MeshStandardMaterial({
         color: 0x62d2f4,
         emissive: 0x2ca2cc,
-        emissiveIntensity: 0.65,
+        emissiveIntensity: 0.72,
         roughness: 0.10,
         metalness: 0.12,
+        depthTest: false,
       })
     );
+    lensCore.renderOrder = 13;
     this.probeGroup.add(lensCore);
 
+    // 2. Rotating Vorticity (Curl) Spin Ring: two opposing luminous arcs that visibly spin
+    //    clockwise / counterclockwise at exact local eddy vorticity ω = ∂vy/∂x - ∂vx/∂y!
+    this.probeSpinRing = new THREE.Group();
+    this.probeSpinMat = new THREE.MeshBasicMaterial({
+      color: 0x76e0ff,
+      transparent: true,
+      opacity: 0.0,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const spinArcGeo = new THREE.TorusGeometry(0.305, 0.015, 8, 22, Math.PI * 0.44);
+    const spinDotGeo = new THREE.SphereGeometry(0.028, 10, 8);
+    for (let s = 0; s < 2; s++) {
+      const baseAng = s * Math.PI;
+      const arc = new THREE.Mesh(spinArcGeo, this.probeSpinMat);
+      arc.rotation.z = baseAng;
+      arc.renderOrder = 12;
+      this.probeSpinRing.add(arc);
+
+      const dotA = new THREE.Mesh(spinDotGeo, this.probeSpinMat);
+      dotA.position.set(Math.cos(baseAng) * 0.305, Math.sin(baseAng) * 0.305, 0);
+      dotA.renderOrder = 12;
+      this.probeSpinRing.add(dotA);
+
+      const dotB = new THREE.Mesh(spinDotGeo, this.probeSpinMat);
+      const endAng = baseAng + Math.PI * 0.44;
+      dotB.position.set(Math.cos(endAng) * 0.305, Math.sin(endAng) * 0.305, 0);
+      dotB.renderOrder = 12;
+      this.probeSpinRing.add(dotB);
+    }
+    this.probeGroup.add(this.probeSpinRing);
+
+    // 3. Live 3D Velocity Vector Arrow: aligns directly along streamlines (vx, vy)
+    //    and color-keys amber-gold (↑ rising) vs glacier-cyan (↓ sinking) to match the 2D trace!
+    this.probeArrowPivot = new THREE.Group();
+    this.probeArrowMat = new THREE.MeshBasicMaterial({
+      color: 0xffb45c,
+      transparent: true,
+      opacity: 0.94,
+      depthTest: false,
+      depthWrite: false,
+    });
+    // Unit-length shaft starting just outside lensCore (y=0.06..1.06), scaled cleanly in Y
+    const shaftGeo = new THREE.CylinderGeometry(0.024, 0.024, 1.0, 12);
+    shaftGeo.translate(0, 0.5, 0);
+    this.probeArrowShaft = new THREE.Mesh(shaftGeo, this.probeArrowMat);
+    this.probeArrowShaft.position.y = 0.06;
+    this.probeArrowShaft.renderOrder = 14;
+    this.probeArrowPivot.add(this.probeArrowShaft);
+
+    // Crisp unstretched tapered arrowhead cone positioned dynamically at shaft tip
+    const headGeo = new THREE.ConeGeometry(0.078, 0.21, 14);
+    headGeo.translate(0, 0.105, 0);
+    this.probeArrowHead = new THREE.Mesh(headGeo, this.probeArrowMat);
+    this.probeArrowHead.renderOrder = 14;
+    this.probeArrowPivot.add(this.probeArrowHead);
+
+    this.probeArrowPivot.visible = false;
+    this.probeGroup.add(this.probeArrowPivot);
+
     this.probeHalo = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.86, 0.86),
+      new THREE.PlaneGeometry(0.84, 0.84),
       new THREE.MeshBasicMaterial({
         map: this._getSoftRingTexture(),
         color: 0x76d6f6,
         transparent: true,
-        opacity: 0.72,
+        opacity: 0.58,
+        depthTest: false,
         depthWrite: false,
         blending: THREE.NormalBlending,
       })
@@ -1676,7 +1747,8 @@ export class PhaseChangeScene {
         if (respawn) {
           m.gx = 3 + this._rng() * (sim.nx - 6);
           m.gy = 1.0 + this._rng() * Math.max(1.5, maxGy - 1.4);
-          m.z = (this._rng() - 0.5) * (TANK_D - 0.65);
+          // Bias streamlines gently near z=0 midplane so they align dead-on with the midplane probe arrow!
+          m.z = (this._rng() - 0.5) * (TANK_D - 1.25);
           m.life = 0;
           m.head = 0;
           m.count = 0;
@@ -1881,7 +1953,7 @@ export class PhaseChangeScene {
     this.rainMesh.instanceMatrix.needsUpdate = true;
   }
 
-  _syncInstruments() {
+  _syncInstruments(dt = 0.016, advance = false) {
     const sim = this.sim;
 
     // 1. Tank physical shake horizontal displacement
@@ -1914,11 +1986,66 @@ export class PhaseChangeScene {
     const pNorm = clamp((sim.stiffness - 0.4) / 2.1, 0, 1);
     this.gaugeNeedlePivot.rotation.z = (0.5 - pNorm) * 2.35;
 
-    // 5. Optical Microscope Probe position & camera-facing halo
+    // 5. Optical Microscope Probe on exact tank midplane (z = 0, zero parallax against streamlines!)
     const px = this._gridToLocalX(this.probeGx);
     const py = this._gridToLocalY(this.probeGy);
-    this.probeGroup.position.set(px, py, TANK_D * 0.22);
+    this.probeGroup.position.set(px, py, 0.0);
     this.probeHalo.quaternion.copy(this.camera.quaternion);
+
+    // Drive live 3D Velocity Vector Arrow & Rotating Vorticity Spin Ring directly from probe flow!
+    const meta = sim.samplePhaseMeta(this.probeGx, this.probeGy);
+    const vx = meta.localVx || 0.0;
+    const vy = meta.localVy || 0.0;
+    const curl = meta.localCurl || 0.0;
+    const speed = Math.hypot(vx, vy);
+
+    // Smooth velocity arrow orientation & non-distorting shaft length
+    const targetLen = speed > 0.015 ? clamp((speed / 0.30) * 0.54, 0.14, 0.68) : 0.0;
+    this._probeArrowLen += (targetLen - this._probeArrowLen) * (advance ? 0.30 : 1.0);
+
+    if (this._probeArrowLen > 0.04) {
+      this.probeArrowPivot.visible = true;
+      // Arrow geometry points along +Y, so angle 0 = up (+Y), -PI/2 = right (+X), +PI/2 = left (-X)
+      const targetAng = Math.atan2(vy, vx) - Math.PI * 0.5;
+      let dAng = targetAng - this._probeArrowAngle;
+      while (dAng > Math.PI) dAng -= Math.PI * 2;
+      while (dAng < -Math.PI) dAng += Math.PI * 2;
+      this._probeArrowAngle += dAng * (advance ? 0.32 : 1.0);
+      this.probeArrowPivot.rotation.z = this._probeArrowAngle;
+
+      const shaftLen = Math.max(0.06, this._probeArrowLen - 0.14);
+      this.probeArrowShaft.scale.set(1.0, shaftLen, 1.0);
+      this.probeArrowHead.position.y = 0.06 + shaftLen;
+
+      // Color-code arrow smoothly by signed vertical component (amber ↑ / pearl → / cyan ↓)
+      const vySign = clamp(vy / (speed + 1e-4), -1.0, 1.0);
+      if (vySign >= 0) {
+        this.probeArrowMat.color.setRGB(
+          0.92 + vySign * 0.08,
+          0.96 - vySign * 0.26,
+          0.99 - vySign * 0.63
+        );
+      } else {
+        const dn = -vySign;
+        this.probeArrowMat.color.setRGB(
+          0.92 - dn * 0.56,
+          0.96 - dn * 0.12,
+          0.99
+        );
+      }
+      this.probeArrowMat.opacity = clamp(this._probeArrowLen * 4.5, 0.35, 0.96);
+    } else {
+      this.probeArrowPivot.visible = false;
+    }
+
+    // Rotate brass vorticity spin arcs at exact local curl ω (negative = clockwise, positive = CCW!)
+    if (advance) {
+      this._probeSpinAngle += curl * dt * 36.0;
+    }
+    this.probeSpinRing.rotation.z = this._probeSpinAngle;
+    const curlVis = clamp((Math.abs(curl) - 0.008) * 26.0, 0.0, 0.90);
+    this.probeSpinRing.visible = curlVis > 0.03;
+    this.probeSpinMat.opacity = curlVis;
 
     // 6. Water shader uniforms
     this.waterUniforms.uTime.value = this.time;
@@ -1946,14 +2073,14 @@ export class PhaseChangeScene {
   setProbeGridPos(gx, gy) {
     this.probeGx = clamp(gx, 2, this.sim.nx - 3);
     this.probeGy = clamp(gy, 1.5, this.sim.ny - 2.5);
-    this._syncInstruments();
+    this._syncInstruments(0.016, false);
     this.markDirty();
   }
 
   syncRockFromSim() {
     this._updateFieldTextures();
     this._syncIceAndWater();
-    this._syncInstruments();
+    this._syncInstruments(0.016, false);
     if (this.loupe) {
       this.loupe.update(0.016, this.sim.samplePhaseMeta(this.probeGx, this.probeGy), true);
     }
@@ -2015,7 +2142,7 @@ export class PhaseChangeScene {
     this._updateFieldTextures();
     this._syncIceAndWater();
     this._syncBubblesSteamAndRain(0.016, false);
-    this._syncInstruments();
+    this._syncInstruments(0.016, false);
     if (this.loupe) {
       this.loupe.update(0.016, this.sim.samplePhaseMeta(this.probeGx, this.probeGy), false);
     }
@@ -2029,7 +2156,7 @@ export class PhaseChangeScene {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
-    this._syncInstruments();
+    this._syncInstruments(0.016, false);
     this.markDirty();
   }
 
@@ -2044,7 +2171,7 @@ export class PhaseChangeScene {
       }
       if (!this._needsRender) return;
       this._needsRender = false;
-      this._syncInstruments();
+      this._syncInstruments(0.016, false);
       this.renderer.shadowMap.needsUpdate = true;
       this.renderer.render(this.scene, this.camera);
       return;
@@ -2056,7 +2183,7 @@ export class PhaseChangeScene {
     this._syncIceAndWater();
     this._syncConvectionStreaks(dt, true);
     this._syncBubblesSteamAndRain(dt, true);
-    this._syncInstruments();
+    this._syncInstruments(dt, true);
     this._updatePulseRings(dt);
 
     if (this.loupe) {

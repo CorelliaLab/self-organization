@@ -648,6 +648,7 @@ export class ManifoldView {
     if (!this.regimeEl) return;
 
     // 1. Physical amplitude floor -> calm Fixed Point
+    //    Check both raw excursion and rendered orbit radius so a clearly visible loop is never mislabeled Fixed Point!
     let recentMax = 0;
     const recentN = Math.min(this.bufCount, 80);
     for (let i = 0; i < recentN; i++) {
@@ -655,7 +656,7 @@ export class ManifoldView {
       const a = Math.abs(this.sBuf[idx]);
       if (a > recentMax) recentMax = a;
     }
-    if (recentMax < 0.0018) {
+    if (recentMax < 0.00045 || (recentMax < 0.0018 && this.avgRadius < 0.085)) {
       this.regimeEl.textContent = 'Fixed Point';
       return;
     }
