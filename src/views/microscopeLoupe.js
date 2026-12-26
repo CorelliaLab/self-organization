@@ -404,9 +404,10 @@ export class MicroscopeLoupe {
     if (!isPaused) {
       const stepDt = Math.min(0.036, dt || 0.016);
       const energyGain = clamp(manifoldEnergy, 0.0, 1.4);
-      // Exact Cauchy-Stokes solid-body vortex angular step in canvas space (+dTheta = clockwise!)
-      // localCurl < 0 means clockwise eddy -> swirlOmega < 0 -> swirlDTheta > 0 (exact CW spin!)
-      const swirlOmega = clamp(localCurl * 28.0, -3.2, 3.2);
+      // Graftieaux Γ1 eddy spin rate: strictly 0.0 in straight laminar flow & wall shear,
+      // brisk unmistakable rotation (~2.0 to 4.8 rad/s) right inside real eddies!
+      // localCurl < 0 = clockwise eddy -> swirlDTheta > 0 = exact clockwise rotation in canvas!
+      const swirlOmega = clamp(localCurl * 7.6, -5.0, 5.0);
       const swirlDTheta = -swirlOmega * stepDt;
 
       if (inHeadspace) {
@@ -552,18 +553,20 @@ export class MicroscopeLoupe {
           }
 
           if (liquidFrac > 0.08) {
-            // Dense tumbling Liquid / furiously agitating Boiling Water synced tightly with Probe Arrow & Curl!
+            // Dense Liquid / Boiling Water synced directly to the macro streamlines:
+            // - Straight laminar flow (localCurl === 0): smooth linear streaming along (localVx, -localVy), zero spin!
+            // - Eddy core (|localCurl| > 0): brisk collective orbital rotation matching the swirling streamlines!
             const boilKick = isBoiling ? 2.4 + boilIntensity * 3.8 : 0.0;
-            const jitter = 0.55 + thermalNorm * 1.25 + energyGain * 1.95 + boilKick;
-            const flowGain = isBoiling ? 1.25 : 1.75;
-            const drag = isBoiling ? 1.85 : 2.65;
+            const inEddy = clamp(Math.abs(localCurl) * 2.5, 0.0, 1.0);
+            const jitter = 0.45 + thermalNorm * 1.05 + energyGain * 1.45 + boilKick;
+            const flowGain = isBoiling ? 1.35 : 2.35;
+            const drag = isBoiling ? 1.85 : 2.50;
 
             m.vx += ((this._rng() - 0.5) * jitter + localVx * flowGain - m.vx * drag) * stepDt * liquidFrac;
             m.vy += ((this._rng() - 0.5) * jitter - localVy * flowGain - m.vy * drag) * stepDt * liquidFrac;
-            m.angVel +=
-              ((this._rng() - 0.5) * (2.8 + energyGain * 4.0 + boilKick * 2.8) - m.angVel * 2.2) *
-              stepDt *
-              liquidFrac;
+            // Calm individual wobble in straight laminar flow; livelier rotational agitation in eddies/boiling
+            const rotJitter = 1.1 + inEddy * 2.4 + boilKick * 2.8;
+            m.angVel += ((this._rng() - 0.5) * rotJitter - m.angVel * 2.6) * stepDt * liquidFrac;
 
             // Pairwise WCA steric repulsion keeps dense liquid evenly packed without overlap!
             for (let j = i + 1; j < N_LIQUID_MAX; j++) {

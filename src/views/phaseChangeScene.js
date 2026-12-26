@@ -1414,7 +1414,6 @@ export class PhaseChangeScene {
 
   _initMicroscopeProbe() {
     this.probeGroup = new THREE.Group();
-    this._probeSpinAngle = 0.0;
     this._probeArrowAngle = Math.PI * 0.5;
     this._probeArrowLen = 0.0;
 
@@ -1447,39 +1446,7 @@ export class PhaseChangeScene {
     lensCore.renderOrder = 13;
     this.probeGroup.add(lensCore);
 
-    // 2. Rotating Vorticity (Curl) Spin Ring: two opposing luminous arcs that visibly spin
-    //    clockwise / counterclockwise at exact local eddy vorticity ω = ∂vy/∂x - ∂vx/∂y!
-    this.probeSpinRing = new THREE.Group();
-    this.probeSpinMat = new THREE.MeshBasicMaterial({
-      color: 0x76e0ff,
-      transparent: true,
-      opacity: 0.0,
-      depthTest: false,
-      depthWrite: false,
-    });
-    const spinArcGeo = new THREE.TorusGeometry(0.305, 0.015, 8, 22, Math.PI * 0.44);
-    const spinDotGeo = new THREE.SphereGeometry(0.028, 10, 8);
-    for (let s = 0; s < 2; s++) {
-      const baseAng = s * Math.PI;
-      const arc = new THREE.Mesh(spinArcGeo, this.probeSpinMat);
-      arc.rotation.z = baseAng;
-      arc.renderOrder = 12;
-      this.probeSpinRing.add(arc);
-
-      const dotA = new THREE.Mesh(spinDotGeo, this.probeSpinMat);
-      dotA.position.set(Math.cos(baseAng) * 0.305, Math.sin(baseAng) * 0.305, 0);
-      dotA.renderOrder = 12;
-      this.probeSpinRing.add(dotA);
-
-      const dotB = new THREE.Mesh(spinDotGeo, this.probeSpinMat);
-      const endAng = baseAng + Math.PI * 0.44;
-      dotB.position.set(Math.cos(endAng) * 0.305, Math.sin(endAng) * 0.305, 0);
-      dotB.renderOrder = 12;
-      this.probeSpinRing.add(dotB);
-    }
-    this.probeGroup.add(this.probeSpinRing);
-
-    // 3. Live 3D Velocity Vector Arrow: aligns directly along streamlines (vx, vy)
+    // 2. Live 3D Velocity Vector Arrow: aligns directly along streamlines (vx, vy)
     //    and color-keys amber-gold (↑ rising) vs glacier-cyan (↓ sinking) to match the 2D trace!
     this.probeArrowPivot = new THREE.Group();
     this.probeArrowMat = new THREE.MeshBasicMaterial({
@@ -1992,11 +1959,10 @@ export class PhaseChangeScene {
     this.probeGroup.position.set(px, py, 0.0);
     this.probeHalo.quaternion.copy(this.camera.quaternion);
 
-    // Drive live 3D Velocity Vector Arrow & Rotating Vorticity Spin Ring directly from probe flow!
+    // Drive live 3D Velocity Vector Arrow directly from local probe flow!
     const meta = sim.samplePhaseMeta(this.probeGx, this.probeGy);
     const vx = meta.localVx || 0.0;
     const vy = meta.localVy || 0.0;
-    const curl = meta.localCurl || 0.0;
     const speed = Math.hypot(vx, vy);
 
     // Smooth velocity arrow orientation & non-distorting shaft length
@@ -2005,7 +1971,6 @@ export class PhaseChangeScene {
 
     if (this._probeArrowLen > 0.04) {
       this.probeArrowPivot.visible = true;
-      // Arrow geometry points along +Y, so angle 0 = up (+Y), -PI/2 = right (+X), +PI/2 = left (-X)
       const targetAng = Math.atan2(vy, vx) - Math.PI * 0.5;
       let dAng = targetAng - this._probeArrowAngle;
       while (dAng > Math.PI) dAng -= Math.PI * 2;
@@ -2037,15 +2002,6 @@ export class PhaseChangeScene {
     } else {
       this.probeArrowPivot.visible = false;
     }
-
-    // Rotate brass vorticity spin arcs at exact local curl ω (negative = clockwise, positive = CCW!)
-    if (advance) {
-      this._probeSpinAngle += curl * dt * 36.0;
-    }
-    this.probeSpinRing.rotation.z = this._probeSpinAngle;
-    const curlVis = clamp((Math.abs(curl) - 0.008) * 26.0, 0.0, 0.90);
-    this.probeSpinRing.visible = curlVis > 0.03;
-    this.probeSpinMat.opacity = curlVis;
 
     // 6. Water shader uniforms
     this.waterUniforms.uTime.value = this.time;

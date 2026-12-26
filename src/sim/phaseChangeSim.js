@@ -805,8 +805,10 @@ export class PhaseChangeSim {
     );
   }
 
-  // Central-difference fluid vorticity (curl: ω = ∂vy/∂x - ∂vx/∂y) at probe
-  // Sign convention (x right, y up): ω < 0 = clockwise eddy, ω > 0 = counterclockwise eddy!
+  // Graftieaux Γ1 PIV vortex-core detector around the probe circle (Graftieaux et al., 2001)
+  // Strictly 0.0 in straight laminar plumes AND wall-boundary shear (unit-normalized vectors cancel!),
+  // and strongly active inside ANY circular or elliptical circulating eddy!
+  // Sign convention (x right, y up): negative = clockwise eddy, positive = counterclockwise eddy.
   sampleCurl(gx = this.nx * 0.44, gy = this.ny * 0.36) {
     const surfaceGy = this.surfaceGyAt(gx);
     const inHeadspace = this.waterSurfaceFrac < 0.015 || gy > surfaceGy + 0.30;
@@ -818,19 +820,47 @@ export class PhaseChangeSim {
       return 0.0;
     }
 
-    const h = 1.0;
-    const xL = clamp(gx - h, 0.5, this.nx - 1.5);
-    const xR = clamp(gx + h, 0.5, this.nx - 1.5);
-    const yLo = inHeadspace ? Math.max(surfaceGy + 0.4, 0.5) : 0.5;
-    const yHi = inHeadspace ? this.ny - 1.5 : Math.max(1.0, surfaceGy - 0.2);
-    const yD = clamp(gy - h, yLo, yHi);
-    const yU = clamp(gy + h, yLo, yHi);
-    const dx = Math.max(0.5, xR - xL);
-    const dy = Math.max(0.5, yU - yD);
+    const sampleGy = inHeadspace
+      ? Math.max(surfaceGy + 0.55, gy)
+      : Math.min(gy, Math.max(0.5, surfaceGy - 0.15));
 
-    const dVyDx = (this._sampleBilinear(this.vy, xR, gy) - this._sampleBilinear(this.vy, xL, gy)) / dx;
-    const dVxDy = (this._sampleBilinear(this.vx, gx, yU) - this._sampleBilinear(this.vx, gx, yD)) / dy;
-    return dVyDx - dVxDy;
+    const yLo = inHeadspace ? Math.max(surfaceGy + 0.4, 0.5) : 0.5;
+    const yHi = inHeadspace ? this.ny - 1.5 : Math.max(1.0, surfaceGy - 0.25);
+
+    const N = 12;
+    const rx = 2.6;
+    const ry = 2.2;
+    let gamma = 0.0;
+    let tangSpeedSum = 0.0;
+    let valid = 0;
+
+    for (let k = 0; k < N; k++) {
+      const ang = (k / N) * Math.PI * 2;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const sx = clamp(gx + ca * rx, 0.5, this.nx - 1.5);
+      const sy = clamp(sampleGy + sa * ry, yLo, yHi);
+      const vx = this._sampleBilinear(this.vx, sx, sy);
+      const vy = this._sampleBilinear(this.vy, sx, sy);
+      const spd = Math.hypot(vx, vy);
+      if (spd < 1e-4) continue;
+      // Unit cross product (r_hat x v_hat)_z: cancels to 0 in parallel shear, approaches ±1 in eddy cores!
+      gamma += ca * (vy / spd) - sa * (vx / spd);
+      tangSpeedSum += ca * vy - sa * vx;
+      valid++;
+    }
+
+    if (valid < 6) return 0.0;
+    gamma /= valid;
+    const avgTang = tangSpeedSum / valid;
+    const ag = Math.abs(gamma);
+    // Clean gate: zero spin for |Γ1| <= 0.34 (laminar & wall shear), full spin inside eddy cores!
+    const t = clamp((ag - 0.34) / 0.42, 0.0, 1.0);
+    const gate = t * t * (3.0 - 2.0 * t);
+    if (gate <= 0.001) return 0.0;
+
+    const strength = clamp(Math.abs(avgTang) * 4.5 + ag * 0.48, 0.0, 1.25);
+    return Math.sign(gamma) * gate * strength;
   }
 
   // True signed vertical flow velocity vy(t) WITH DC offset for the linear 2D PROBE trace!
