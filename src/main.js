@@ -68,7 +68,14 @@ let lastProbeClearY = 34;
 
 let isPaused = false;
 let activePresetKey = 'periodic';
-const worldTraceModes = { stream: 'flow', city: 'flow', pendulum: 'flow', phase: 'flow' };
+const worldTraceModes = {
+  stream: 'flow',
+  city: 'flow',
+  pendulum: 'flow',
+  phase: 'flow',
+  traffic: 'speed',
+  social: 'consensus',
+};
 let stepAccum = 0;
 let stepsSinceSample = 0;
 
@@ -94,10 +101,24 @@ function getTraceMeta() {
   if (typeof sim.samplePhaseMeta === 'function') {
     return sim.samplePhaseMeta(worldScene.probeGx, worldScene.probeGy);
   }
+  if (typeof sim.sampleTrafficMeta === 'function') {
+    return sim.sampleTrafficMeta(worldScene.probeGx, worldScene.probeGy);
+  }
+  if (typeof sim.sampleSocialMeta === 'function') {
+    return sim.sampleSocialMeta();
+  }
   if (typeof sim.sampleOrderMeta === 'function') {
     return sim.sampleOrderMeta();
   }
   return null;
+}
+
+function syncManifoldLandscape() {
+  if (sim && typeof sim.getManifoldLandscape === 'function') {
+    manifoldView.setLandscapeMode(sim.getManifoldLandscape());
+  } else {
+    manifoldView.setLandscapeMode(null);
+  }
 }
 
 function sampleTraceSignal(gx, gy) {
@@ -120,6 +141,14 @@ function syncTraceReadingNow() {
     const t = meta.temp;
     const sign = t < -0.05 ? '−' : '';
     traceReading.textContent = `${sign}${Math.abs(t).toFixed(0)}°C · ${meta.phaseLabel || 'Liquid'}`;
+  } else if (mode === 'speed' && meta && meta.speedMph !== undefined) {
+    const mph = Math.round(meta.speedMph);
+    traceReading.textContent = meta.stateLabel === 'Jam' ? `${mph} mph · Jam` : `${mph} mph`;
+  } else if (mode === 'consensus' && meta && meta.suitPct !== undefined) {
+    const sp = meta.suitPct;
+    traceReading.textContent = sp >= 50 ? `${sp}% Suit` : `${100 - sp}% Casual`;
+  } else if (mode === 'comfort' && meta && meta.comfortPct !== undefined) {
+    traceReading.textContent = `${meta.comfortPct}% Happy`;
   } else if (mode === 'order' && meta && meta.order !== undefined) {
     traceReading.textContent = `Φ ${Math.max(0, Math.min(1, meta.order)).toFixed(2)}`;
   } else if (meta && meta.angleDeg !== undefined) {
@@ -308,6 +337,7 @@ function applyPreset(key) {
 
   syncSliderReadouts();
   syncPaceUI();
+  syncManifoldLandscape();
   traceView.clear();
   manifoldView.clear();
 
@@ -320,9 +350,11 @@ function applyPreset(key) {
   for (let i = 0; i < warmup; i++) {
     sim.step();
   }
+  syncManifoldLandscape();
   const preSample = preset.preSampleFrames ?? 0;
   for (let i = 0; i < preSample; i++) {
     for (let s = 0; s < stepsPerFrame; s++) sim.step();
+    syncManifoldLandscape();
     const vy = sim.sampleVy(worldScene.probeGx, worldScene.probeGy);
     const traceVal = sampleTraceSignal(worldScene.probeGx, worldScene.probeGy);
     traceView.push(traceVal, getTraceMeta());
@@ -364,7 +396,7 @@ function switchWorld(worldId, useWorldDefaultPreset = false) {
 
   worldScene = nextWorld.createScene(sceneContainer, sim, {
     onProbeMove(gx, gy) {
-      const clearDist = activeWorld.id === 'phase' ? 1.4 : 4.0;
+      const clearDist = activeWorld.id === 'phase' ? 1.4 : activeWorld.id === 'traffic' ? 2.4 : 4.0;
       if (Math.hypot(gx - lastProbeClearX, gy - lastProbeClearY) > clearDist) {
         if (sim && '_probeTraceVySmooth' in sim) sim._probeTraceVySmooth = undefined;
         traceView.clear();
@@ -392,12 +424,15 @@ for (const tab of worldTabs) {
   tab.addEventListener('click', () => {
     switchWorld(
       tab.dataset.world,
-      tab.dataset.world === 'pendulum' || tab.dataset.world === 'phase'
+      tab.dataset.world === 'pendulum' ||
+        tab.dataset.world === 'phase' ||
+        tab.dataset.world === 'traffic' ||
+        tab.dataset.world === 'social'
     );
   });
 }
 
-// Graph display mode toggle (Flow <-> Pop / Cap on City; Angle <-> Energy on Pendulum; Flow <-> Temp on Phase Change)
+// Graph display mode toggle (Flow <-> Pop / Cap on City; Angle <-> Energy on Pendulum; Flow <-> Temp on Phase; Speed <-> Dev on 405; Consensus <-> Comfort on Social)
 for (const btn of traceModeBtns) {
   btn.addEventListener('click', () => {
     if (!activeWorld) return;
@@ -437,6 +472,7 @@ sliderCount.addEventListener('input', () => {
   sim.setParams(extra, false);
   syncSliderReadouts();
   syncBarrierButton();
+  syncManifoldLandscape();
   worldScene.syncRockFromSim();
   worldScene.markDirty();
 });
@@ -445,6 +481,7 @@ sliderSpacing.addEventListener('input', () => {
   setActivePresetButton(null);
   sim.setParams({ rudderSpacing: parseFloat(sliderSpacing.value) }, false);
   syncSliderReadouts();
+  syncManifoldLandscape();
   worldScene.syncRockFromSim();
   worldScene.markDirty();
 });
@@ -453,6 +490,7 @@ sliderSize.addEventListener('input', () => {
   setActivePresetButton(null);
   sim.setParams({ rudderSize: parseFloat(sliderSize.value) }, false);
   syncSliderReadouts();
+  syncManifoldLandscape();
   worldScene.syncRockFromSim();
   worldScene.markDirty();
 });
@@ -461,6 +499,7 @@ sliderStiffness.addEventListener('input', () => {
   setActivePresetButton(null);
   sim.setParams({ stiffness: parseFloat(sliderStiffness.value) }, false);
   syncSliderReadouts();
+  syncManifoldLandscape();
   worldScene.syncRockFromSim();
   worldScene.markDirty();
 });
@@ -469,6 +508,7 @@ sliderCurrent.addEventListener('input', () => {
   setActivePresetButton(null);
   sim.setParams({ current: parseFloat(sliderCurrent.value) }, false);
   syncSliderReadouts();
+  syncManifoldLandscape();
   worldScene.markDirty();
 });
 
@@ -478,18 +518,19 @@ sliderAngle.addEventListener('input', () => {
   const val = activeWorld.sliderConfig.angle.isDegrees ? (raw * Math.PI) / 180 : raw;
   sim.setParams({ flowAngle: val }, false);
   syncSliderReadouts();
+  syncManifoldLandscape();
   worldScene.syncRockFromSim();
   worldScene.markDirty();
 });
 
-// Optional secondary instrument toggle (Heat Lamp On / Off on Phase Change)
+// Optional secondary instrument toggle (Heat Lamp on Phase, Sun Glare on 405, Show Graph on Social)
 if (btnLamp) {
   btnLamp.addEventListener('click', () => {
     if (!activeWorld || !activeWorld.secondaryToggle || !sim) return;
     setActivePresetButton(null);
     activeWorld.secondaryToggle.toggle(sim, worldScene);
-    // If turning lamp on while slider sat at 0%, bump to a helpful 60% warmth immediately!
-    if (sim.lampOn && sim.gridCount <= 1) {
+    // If turning Heat Lamp on while slider sat at 0%, bump to a helpful 60% warmth immediately!
+    if (activeWorld.id === 'phase' && sim.lampOn && sim.gridCount <= 1) {
       sim.setParams({ gridCount: 60 }, false);
     }
     syncSliderReadouts();
@@ -498,21 +539,24 @@ if (btnLamp) {
   });
 }
 
-// Place / Park Rock (Stream), Close / Open Bridge (City), Swing Up (Pendulum), or Insert Chill Rod (Phase)
+// Primary toggle / wave action button
 btnRock.addEventListener('click', () => {
   setActivePresetButton(null);
   activeWorld.toggleBarrier(sim, worldScene);
   syncSliderReadouts();
+  syncManifoldLandscape();
   worldScene.syncRockFromSim();
   syncBarrierButton();
 });
 
-// Disturb (Stream), Trade Shock (City), or Nudge (Pendulum)
+// Disturb / Tap Brakes / Join Late action button
 btnDisturb.addEventListener('click', () => {
   activeWorld.triggerShock(sim, worldScene);
+  syncSliderReadouts();
+  syncManifoldLandscape();
 });
 
-// Reset Trail (Stream), Reset Island (City), or Drop Hanging (Pendulum)
+// Reset Trail / Reset World button
 btnClearTrail.addEventListener('click', () => {
   stepAccum = 0;
   stepsSinceSample = 0;
@@ -523,6 +567,8 @@ btnClearTrail.addEventListener('click', () => {
       sim.reset(true);
     }
     worldScene.primeStreamlines();
+    syncSliderReadouts();
+    syncManifoldLandscape();
     syncBarrierButton();
   }
   traceView.clear();
@@ -624,11 +670,12 @@ function animate(now) {
         manifoldView.render();
       }
     } else {
-      // Woodland Stream, Pendulum & Phase Change cadence
+      // Woodland Stream, Pendulum, Phase Change, 405 Freeway & Social Norms cadence
       const steps = activeWorld.stepsPerFrame ?? 5;
       for (let s = 0; s < steps; s++) {
         sim.step();
       }
+      syncManifoldLandscape();
       probeVy = sim.sampleVy(worldScene.probeGx, worldScene.probeGy);
       const traceVal = sampleTraceSignal(worldScene.probeGx, worldScene.probeGy);
       traceView.push(traceVal, getTraceMeta());

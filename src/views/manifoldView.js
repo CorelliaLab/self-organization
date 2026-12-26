@@ -64,8 +64,15 @@ export class ManifoldView {
     this.radiusStatsCount = 0;
     this.regimeFrameCounter = 0;
 
+    // Optional explicit potential landscape override (e.g., Landau double-well for Social Norms)
+    this.landscapeMode = null;
+
     this._initThree();
     this.resize();
+  }
+
+  setLandscapeMode(cfg = null) {
+    this.landscapeMode = cfg;
   }
 
   _initThree() {
@@ -363,15 +370,28 @@ export class ManifoldView {
     this.scaleS += (Math.max(this.minScaleS, peakS * 1.28) - this.scaleS) * 0.06;
     this.scaleDs += (Math.max(this.minScaleDs, peakDs * 1.28) - this.scaleDs) * 0.06;
 
-    const s0 = this.filtS / this.scaleS;
-    const s1 = this.filtDs / this.scaleDs;
-    const s2 = this.filtD2s / (this.scaleDs * 0.35 + 1e-6);
-
-    // Keep excursions gracefully framed within the white sheet even in wild chaotic spikes
     const worldLimit = SHEET_SIZE * 0.36;
-    const px = Math.tanh(s0 * 0.95) * worldLimit;
-    const pz = Math.tanh(s1 * 0.95) * worldLimit;
-    const pLift = Math.tanh(s2 * 0.85) * 0.13;
+    let px;
+    let pz;
+    let pLift;
+
+    if (this.landscapeMode && this.landscapeMode.type === 'doubleWell') {
+      // Direct consensus coordinate M in [-1 (Casual), +1 (Suit)] across the Landau double well!
+      const wellX = SHEET_SIZE * 0.30;
+      const mClamped = Math.max(-1.08, Math.min(1.08, this.filtS));
+      px = mClamped * wellX;
+      pz = Math.tanh((this.filtDs / 0.022) * 0.92) * (worldLimit * 0.72);
+      pLift = Math.tanh((this.filtD2s / 0.008) * 0.75) * 0.09;
+    } else {
+      const s0 = this.filtS / this.scaleS;
+      const s1 = this.filtDs / this.scaleDs;
+      const s2 = this.filtD2s / (this.scaleDs * 0.35 + 1e-6);
+
+      // Keep excursions gracefully framed within the white sheet even in wild chaotic spikes
+      px = Math.tanh(s0 * 0.95) * worldLimit;
+      pz = Math.tanh(s1 * 0.95) * worldLimit;
+      pLift = Math.tanh(s2 * 0.85) * 0.13;
+    }
 
     this.curX = px;
     this.curZ = pz;
@@ -441,6 +461,35 @@ export class ManifoldView {
   // Evaluate manifold surface elevation at world (wx, wz)
   _evalSheetHeight(wx, wz) {
     const half = SHEET_SIZE * 0.5;
+
+    if (this.landscapeMode && this.landscapeMode.type === 'doubleWell') {
+      // Exact Landau Pitchfork-Bifurcation Double-Well Potential!
+      // depth = 0 -> gentle flat single valley (Solo / Free Will)
+      // depth = 1 -> two deep cultural basins (-X Casual, +X Suit) separated by a central ridge!
+      const depth = this.landscapeMode.depth ?? 0.8;
+      const wellX = SHEET_SIZE * 0.30;
+      const u = wx / wellX; // -1 = Casual basin, 0 = central hill, +1 = Suit basin
+      const vz = wz / half;
+      const r2 = (wx * wx + wz * wz) / (half * half);
+      const edgeFade = Math.max(0, 1.0 - Math.pow(Math.min(1, Math.sqrt(r2)), 4.0) * 0.55);
+
+      const wellLeft = Math.exp(-((wx + wellX) * (wx + wellX) + wz * wz * 1.15) / 0.52);
+      const wellRight = Math.exp(-((wx - wellX) * (wx - wellX) + wz * wz * 1.15) / 0.52);
+      const centerRidge = Math.exp(-(wx * wx * 2.2 + wz * wz * 0.85) / 0.55);
+
+      const doubleWellY = depth * (-0.42 * (wellLeft + wellRight) + 0.30 * centerRidge);
+      const flatSoloY = (1.0 - depth) * (-0.12 * Math.exp(-r2 * 1.6) + 0.07 * u * u);
+
+      // Subtle live dimple under current state bead
+      const dx = wx - this.smoothX;
+      const dz = wz - this.smoothZ;
+      const dotDimple = -0.055 * Math.exp(-(dx * dx + dz * dz) / 0.14);
+
+      const zConfine = 0.14 * Math.min(1.2, vz * vz);
+      const outerRim = 0.08 * Math.min(1.4, r2);
+      return (doubleWellY + flatSoloY + dotDimple) * edgeFade + zConfine + outerRim;
+    }
+
     const u = (wx / half) * 0.5 + 0.5;
     const v = (wz / half) * 0.5 + 0.5;
     const fx = Math.max(0, Math.min(FIELD_RES - 1.001, u * (FIELD_RES - 1)));
@@ -646,6 +695,42 @@ export class ManifoldView {
 
   _updateRegimeIndicator() {
     if (!this.regimeEl) return;
+
+    if (this.landscapeMode && this.landscapeMode.type === 'doubleWell') {
+      if (this.landscapeMode.isSolo) {
+        this.regimeEl.textContent = 'Free Will';
+        return;
+      }
+      const nWin = Math.min(this.trailCount, 240);
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let signCrossings = 0;
+      let prevSign = 0;
+      const startIdx = (this.trailHead - nWin + TRAIL_LEN) % TRAIL_LEN;
+      for (let i = 0; i < nWin; i++) {
+        const vx = this.trailPhaseX[(startIdx + i) % TRAIL_LEN];
+        if (vx < minX) minX = vx;
+        if (vx > maxX) maxX = vx;
+        const s = vx > 0.08 ? 1 : vx < -0.08 ? -1 : 0;
+        if (s !== 0) {
+          if (prevSign !== 0 && s !== prevSign) signCrossings++;
+          prevSign = s;
+        }
+      }
+      const span = nWin >= 12 ? maxX - minX : 0;
+      if (span > 0.85 && signCrossings >= 2) {
+        this.regimeEl.textContent = 'Periodic Orbit';
+      } else if (span > 0.42 && Math.abs(this.smoothX) < 0.45) {
+        this.regimeEl.textContent = 'Chaotic Clash';
+      } else if (this.smoothX > 0.28) {
+        this.regimeEl.textContent = 'Suit Basin';
+      } else if (this.smoothX < -0.28) {
+        this.regimeEl.textContent = 'Casual Basin';
+      } else {
+        this.regimeEl.textContent = 'Split Ridge';
+      }
+      return;
+    }
 
     // 1. Physical amplitude floor -> calm Fixed Point
     //    Check both raw excursion and rendered orbit radius so a clearly visible loop is never mislabeled Fixed Point!

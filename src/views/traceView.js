@@ -27,8 +27,12 @@ export class TraceView {
     this.targetBuf = new Float32Array(this.capacity);
     this.orderBuf = new Float32Array(this.capacity);
     this.tempBuf = new Float32Array(this.capacity);
+    this.speedBuf = new Float32Array(this.capacity);
+    this.consensusBuf = new Float32Array(this.capacity);
+    this.comfortBuf = new Float32Array(this.capacity);
     this.meltPoint = 0.0;
     this.boilPoint = 100.0;
+    this.speedLimit = 65.0;
     this.head = 0;
     this.count = 0;
     this.sampleTick = 0;
@@ -36,7 +40,7 @@ export class TraceView {
     // Display configuration (defaults preserve Woodland Stream 100% identically!)
     this.showTimeline = false;
     this.verticalAxis = false;
-    this.mode = 'flow'; // 'flow' | 'popcap' | 'energy' | 'order' | 'phase'
+    this.mode = 'flow'; // 'flow' | 'popcap' | 'energy' | 'order' | 'phase' | 'speed' | 'consensus' | 'comfort'
 
     // Smoothly adapting vertical scale with a physical floor so laminar stays genuinely flat
     this.minHalfScale = 0.0045;
@@ -78,6 +82,9 @@ export class TraceView {
     this.targetBuf.fill(0);
     this.orderBuf.fill(0);
     this.tempBuf.fill(20);
+    this.speedBuf.fill(65);
+    this.consensusBuf.fill(0);
+    this.comfortBuf.fill(100);
     this.head = 0;
     this.count = 0;
     this.halfScale = 0.008;
@@ -93,8 +100,12 @@ export class TraceView {
     this.targetBuf[this.head] = meta && meta.target !== undefined ? meta.target : 0;
     this.orderBuf[this.head] = meta && meta.order !== undefined ? meta.order : 0;
     this.tempBuf[this.head] = meta && meta.temp !== undefined ? meta.temp : 20;
+    this.speedBuf[this.head] = meta && meta.speedMph !== undefined ? meta.speedMph : 65;
+    this.consensusBuf[this.head] = meta && meta.consensus !== undefined ? meta.consensus : 0;
+    this.comfortBuf[this.head] = meta && meta.comfortPct !== undefined ? meta.comfortPct : 100;
     if (meta && meta.meltPoint !== undefined) this.meltPoint = meta.meltPoint;
     if (meta && meta.boilPoint !== undefined) this.boilPoint = meta.boilPoint;
+    if (meta && meta.speedLimit !== undefined) this.speedLimit = meta.speedLimit;
 
     this.head = (this.head + 1) % this.capacity;
     if (this.count < this.capacity) this.count++;
@@ -133,6 +144,16 @@ export class TraceView {
         const t = meta.temp;
         const sign = t < -0.05 ? '−' : '';
         this.readingEl.textContent = `${sign}${Math.abs(t).toFixed(0)}°C · ${meta.phaseLabel || 'Liquid'}`;
+      } else if (this.mode === 'speed' && meta && meta.speedMph !== undefined) {
+        const mph = Math.round(meta.speedMph);
+        this.readingEl.textContent =
+          meta.stateLabel === 'Jam' ? `${mph} mph · Jam` : `${mph} mph`;
+      } else if (this.mode === 'consensus' && meta && meta.suitPct !== undefined) {
+        const sp = meta.suitPct;
+        this.readingEl.textContent =
+          sp >= 50 ? `${sp}% Suit` : `${100 - sp}% Casual`;
+      } else if (this.mode === 'comfort' && meta && meta.comfortPct !== undefined) {
+        this.readingEl.textContent = `${meta.comfortPct}% Happy`;
       } else if (meta && meta.angleDeg !== undefined) {
         const deg = meta.angleDeg;
         const sign = deg > 0 ? '+' : deg < 0 ? '−' : ' ';
@@ -689,6 +710,334 @@ export class TraceView {
         ctx.arc(lastX, lastY, 8, 0, Math.PI * 2);
         ctx.fill();
 
+        ctx.fillStyle = dotColor;
+        ctx.beginPath();
+        ctx.arc(lastX, lastY, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+      return;
+    }
+
+    if (this.mode === 'speed') {
+      // -----------------------------------------------------------------------
+      // FREEWAY SPEED MODE: Local overhead radar speed (0..78 mph)
+      // Shows crisp drop from free-flow (65 mph) into crimson stop-and-go jam!
+      // -----------------------------------------------------------------------
+      const { speedBuf, speedLimit } = this;
+      const vMin = 0.0;
+      const vMax = 78.0;
+      const topY = padTop + 12;
+      const botY = padTop + plotH - 2;
+      const usableH = Math.max(24, botY - topY);
+      const mapY = (mph) => {
+        const clamped = Math.max(vMin, Math.min(vMax, mph));
+        return botY - ((clamped - vMin) / (vMax - vMin)) * usableH;
+      };
+
+      const yLimit = mapY(speedLimit);
+      const yJam = mapY(22.0);
+      const yZero = mapY(0.0);
+
+      // Subtle crimson stop-and-go congestion zone below 22 mph
+      ctx.fillStyle = 'rgba(218, 66, 48, 0.08)';
+      ctx.fillRect(padLeft, yJam, plotW, Math.max(0, botY - yJam));
+
+      // Dashed free-flow speed limit line
+      ctx.strokeStyle = 'rgba(54, 114, 96, 0.48)';
+      ctx.lineWidth = 1.15;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(padLeft, yLimit);
+      ctx.lineTo(padLeft + plotW, yLimit);
+      ctx.stroke();
+
+      // Dashed jam threshold line (22 mph)
+      ctx.strokeStyle = 'rgba(208, 66, 48, 0.42)';
+      ctx.beginPath();
+      ctx.moveTo(padLeft, yJam);
+      ctx.lineTo(padLeft + plotW, yJam);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Baseline 0 mph
+      ctx.strokeStyle = 'rgba(42, 56, 62, 0.24)';
+      ctx.beginPath();
+      ctx.moveTo(padLeft, yZero);
+      ctx.lineTo(padLeft + plotW, yZero);
+      ctx.stroke();
+
+      // Left axis speed ticks
+      ctx.fillStyle = 'rgba(40, 48, 46, 0.80)';
+      ctx.font = '500 8px "JetBrains Mono", monospace';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${Math.round(speedLimit)}`, padLeft - 4, yLimit);
+      ctx.fillText('20', padLeft - 4, yJam);
+      ctx.fillText('0', padLeft - 4, yZero);
+
+      // Compact legend
+      ctx.textAlign = 'left';
+      ctx.fillStyle = 'rgba(42, 112, 94, 0.92)';
+      ctx.fillText('● Speed (mph)', padLeft + 4, padTop + 3);
+      ctx.fillStyle = 'rgba(198, 62, 44, 0.86)';
+      ctx.fillText('-- Jam', padLeft + 92, padTop + 3);
+
+      if (count >= 2) {
+        let lastX = xStart;
+        let lastY = yLimit;
+        let lastMph = speedLimit;
+
+        const fillGrad = ctx.createLinearGradient(0, yLimit, 0, yZero);
+        fillGrad.addColorStop(0.0, 'rgba(56, 134, 114, 0.20)');
+        fillGrad.addColorStop(0.58, 'rgba(218, 136, 52, 0.14)');
+        fillGrad.addColorStop(1.0, 'rgba(216, 62, 46, 0.22)');
+
+        ctx.beginPath();
+        ctx.moveTo(xStart, yZero);
+        for (let i = 0; i < count; i++) {
+          const mph = speedBuf[(startIdx + i) % capacity];
+          const x = xStart + i * stepX;
+          const y = mapY(mph);
+          ctx.lineTo(x, y);
+          lastX = x;
+          lastY = y;
+          lastMph = mph;
+        }
+        ctx.lineTo(lastX, yZero);
+        ctx.closePath();
+        ctx.fillStyle = fillGrad;
+        ctx.fill();
+
+        const strokeGrad = ctx.createLinearGradient(0, yLimit, 0, yZero);
+        strokeGrad.addColorStop(0.0, 'rgba(38, 116, 98, 0.95)');
+        strokeGrad.addColorStop(0.55, 'rgba(214, 122, 40, 0.95)');
+        strokeGrad.addColorStop(1.0, 'rgba(216, 52, 38, 0.98)');
+
+        ctx.beginPath();
+        for (let i = 0; i < count; i++) {
+          const mph = speedBuf[(startIdx + i) % capacity];
+          const x = xStart + i * stepX;
+          const y = mapY(mph);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = strokeGrad;
+        ctx.lineWidth = 1.9;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+
+        const dotColor = lastMph < 24 ? '#d93c2c' : lastMph < speedLimit * 0.72 ? '#d6822c' : '#2a846e';
+        const glow = ctx.createRadialGradient(lastX, lastY, 0, lastX, lastY, 8);
+        glow.addColorStop(0, dotColor + '7a');
+        glow.addColorStop(1, dotColor + '00');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(lastX, lastY, 8, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = dotColor;
+        ctx.beginPath();
+        ctx.arc(lastX, lastY, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+      return;
+    }
+
+    if (this.mode === 'consensus') {
+      // -----------------------------------------------------------------------
+      // SOCIAL CONSENSUS MODE: Room Norm M(t) from -100% (Casual) to +100% (Suit)
+      // -----------------------------------------------------------------------
+      const { consensusBuf } = this;
+      const topY = padTop + 10;
+      const botY = padTop + plotH - 4;
+      const usableH = Math.max(24, botY - topY);
+      const midC = (topY + botY) * 0.5;
+      const mapY = (m) => {
+        const clamped = Math.max(-1.02, Math.min(1.02, m));
+        return midC - clamped * (usableH * 0.46);
+      };
+
+      const ySuit = mapY(1.0);
+      const yCasual = mapY(-1.0);
+
+      // Subtle basin bands
+      ctx.fillStyle = 'rgba(46, 86, 118, 0.06)';
+      ctx.fillRect(padLeft, topY, plotW, midC - topY);
+      ctx.fillStyle = 'rgba(186, 114, 58, 0.06)';
+      ctx.fillRect(padLeft, midC, plotW, botY - midC);
+
+      // Center 0 divide (ridge between Suit & Casual wells)
+      ctx.strokeStyle = 'rgba(38, 62, 76, 0.28)';
+      ctx.setLineDash([3, 4]);
+      ctx.beginPath();
+      ctx.moveTo(padLeft, midC);
+      ctx.lineTo(padLeft + plotW, midC);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Left axis labels
+      ctx.font = '500 8px "JetBrains Mono", monospace';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(36, 70, 102, 0.88)';
+      ctx.fillText('Suit', padLeft - 3, ySuit + 2);
+      ctx.fillStyle = 'rgba(54, 72, 82, 0.72)';
+      ctx.fillText('0', padLeft - 5, midC);
+      ctx.fillStyle = 'rgba(168, 92, 42, 0.88)';
+      ctx.fillText('Cas', padLeft - 3, yCasual - 2);
+
+      if (count >= 2) {
+        let lastX = xStart;
+        let lastY = midC;
+        let lastM = 0;
+
+        const fillGrad = ctx.createLinearGradient(0, ySuit, 0, yCasual);
+        fillGrad.addColorStop(0.0, 'rgba(42, 92, 126, 0.22)');
+        fillGrad.addColorStop(0.5, 'rgba(42, 92, 126, 0.02)');
+        fillGrad.addColorStop(0.5, 'rgba(196, 112, 54, 0.02)');
+        fillGrad.addColorStop(1.0, 'rgba(196, 112, 54, 0.22)');
+
+        ctx.beginPath();
+        ctx.moveTo(xStart, midC);
+        for (let i = 0; i < count; i++) {
+          const m = consensusBuf[(startIdx + i) % capacity];
+          const x = xStart + i * stepX;
+          const y = mapY(m);
+          ctx.lineTo(x, y);
+          lastX = x;
+          lastY = y;
+          lastM = m;
+        }
+        ctx.lineTo(lastX, midC);
+        ctx.closePath();
+        ctx.fillStyle = fillGrad;
+        ctx.fill();
+
+        const strokeGrad = ctx.createLinearGradient(0, ySuit, 0, yCasual);
+        strokeGrad.addColorStop(0.0, 'rgba(36, 82, 116, 0.96)');
+        strokeGrad.addColorStop(0.5, 'rgba(92, 106, 114, 0.88)');
+        strokeGrad.addColorStop(1.0, 'rgba(198, 98, 44, 0.96)');
+
+        ctx.beginPath();
+        for (let i = 0; i < count; i++) {
+          const m = consensusBuf[(startIdx + i) % capacity];
+          const x = xStart + i * stepX;
+          const y = mapY(m);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = strokeGrad;
+        ctx.lineWidth = 1.95;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+
+        const dotColor = lastM >= 0 ? '#2b618a' : '#c96a32';
+        const glow = ctx.createRadialGradient(lastX, lastY, 0, lastX, lastY, 8);
+        glow.addColorStop(0, dotColor + '7a');
+        glow.addColorStop(1, dotColor + '00');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(lastX, lastY, 8, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = dotColor;
+        ctx.beginPath();
+        ctx.arc(lastX, lastY, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+      return;
+    }
+
+    if (this.mode === 'comfort') {
+      // -----------------------------------------------------------------------
+      // SOCIAL COMFORT MODE: Group Happiness / Alignment (0..100%)
+      // Dips clearly whenever dissenters face peer pressure & recovers on conformity!
+      // -----------------------------------------------------------------------
+      const { comfortBuf } = this;
+      const topY = padTop + 12;
+      const botY = padTop + plotH - 2;
+      const usableH = Math.max(24, botY - topY);
+      const mapY = (pct) => botY - (Math.max(0, Math.min(100, pct)) / 100) * usableH;
+
+      const y100 = mapY(100);
+      const y50 = mapY(50);
+      const y0 = mapY(0);
+
+      ctx.strokeStyle = 'rgba(38, 62, 76, 0.12)';
+      ctx.beginPath();
+      ctx.moveTo(padLeft, y100);
+      ctx.lineTo(padLeft + plotW, y100);
+      ctx.moveTo(padLeft, y50);
+      ctx.lineTo(padLeft + plotW, y50);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(38, 62, 76, 0.24)';
+      ctx.beginPath();
+      ctx.moveTo(padLeft, y0);
+      ctx.lineTo(padLeft + plotW, y0);
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(38, 56, 62, 0.80)';
+      ctx.font = '500 8px "JetBrains Mono", monospace';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('100', padLeft - 3, y100);
+      ctx.fillText('50', padLeft - 3, y50);
+      ctx.fillText('0', padLeft - 3, y0);
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = 'rgba(42, 126, 98, 0.92)';
+      ctx.fillText('● Group Comfort (%)', padLeft + 4, padTop + 3);
+
+      if (count >= 2) {
+        let lastX = xStart;
+        let lastY = y100;
+        let lastPct = 100;
+
+        const fillGrad = ctx.createLinearGradient(0, y100, 0, y0);
+        fillGrad.addColorStop(0.0, 'rgba(56, 154, 118, 0.22)');
+        fillGrad.addColorStop(0.65, 'rgba(224, 112, 72, 0.14)');
+        fillGrad.addColorStop(1.0, 'rgba(220, 68, 54, 0.20)');
+
+        ctx.beginPath();
+        ctx.moveTo(xStart, y0);
+        for (let i = 0; i < count; i++) {
+          const pct = comfortBuf[(startIdx + i) % capacity];
+          const x = xStart + i * stepX;
+          const y = mapY(pct);
+          ctx.lineTo(x, y);
+          lastX = x;
+          lastY = y;
+          lastPct = pct;
+        }
+        ctx.lineTo(lastX, y0);
+        ctx.closePath();
+        ctx.fillStyle = fillGrad;
+        ctx.fill();
+
+        ctx.beginPath();
+        for (let i = 0; i < count; i++) {
+          const pct = comfortBuf[(startIdx + i) % capacity];
+          const x = xStart + i * stepX;
+          const y = mapY(pct);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = lastPct < 65 ? 'rgba(218, 78, 56, 0.94)' : 'rgba(42, 134, 102, 0.94)';
+        ctx.lineWidth = 1.9;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+
+        const dotColor = lastPct < 65 ? '#dc523c' : '#2c8a6a';
         ctx.fillStyle = dotColor;
         ctx.beginPath();
         ctx.arc(lastX, lastY, 2.8, 0, Math.PI * 2);
