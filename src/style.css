@@ -730,6 +730,46 @@ body {
   white-space: nowrap;
 }
 
+.loupe-header {
+  pointer-events: auto;
+  padding: 3px 5px 3px 10px;
+}
+
+.loupe-lock-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 2px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid hsla(204, 28%, 22%, 0.18);
+  background: hsla(204, 28%, 94%, 0.72);
+  color: hsl(204, 26%, 32%);
+  font-family: var(--font-sans);
+  font-size: 0.58rem;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.loupe-lock-btn:hover {
+  background: #ffffff;
+  color: hsl(204, 38%, 18%);
+  border-color: hsla(204, 32%, 24%, 0.30);
+}
+
+.loupe-lock-btn.is-locked {
+  background: hsl(204, 42%, 22%);
+  color: hsl(200, 48%, 96%);
+  border-color: hsl(204, 46%, 18%);
+}
+
+.loupe-lock-icon {
+  flex-shrink: 0;
+}
+
 .loupe-tag {
   font-size: 0.58rem;
   font-weight: 500;
@@ -766,6 +806,8 @@ body {
   height: 212px;
   border-radius: 50%;
   overflow: hidden;
+  pointer-events: auto;
+  cursor: zoom-in;
   border: 3.5px solid hsl(204, 18%, 74%);
   box-shadow:
     0 16px 38px hsla(206, 44%, 6%, 0.44),

@@ -17,10 +17,13 @@
 //   5. Air / Humid Air (Headspace): Realistic atmospheric N2 (78%, steel-blue dumbbells) &
 //      O2 (21%, crimson dumbbells) gliding with elastic collisions + trace H2O if humid!
 
-const N_LIQUID_MAX = 26;
-const N_STEAM_MOLS = 10;
-const N_AIR_MOLS = 14; // 11 N2 (78.6%) + 3 O2 (21.4%)
-const MAX_IONS = 8;
+const N_LIQUID_MAX = 56;
+const N_STEAM_MOLS = 20;
+const N_AIR_MOLS = 28; // 22 N2 (78.6%) + 6 O2 (21.4%)
+const MAX_IONS = 14;
+const FIELD_WRAP_R = 1.56; // Seamless edge-to-edge coverage even when zoomed out to 0.62x!
+const ZOOM_MIN = 0.62;
+const ZOOM_MAX = 2.25;
 const TRAIL_PTS = 7;
 const HALF_BOND_ANGLE = ((104.5 * 0.5) * Math.PI) / 180; // Exact 104.5° H-O-H angle
 
@@ -40,27 +43,25 @@ function mulberry32(seed) {
 }
 
 // Build exact symmetric Ice Ih basal-plane hexagonal honeycomb lattice centered at (0,0)
+// Extended out to r <= 1.72 so zooming out to 0.62x seamlessly reveals wider hexagonal rings!
 function buildHoneycombLattice(count) {
-  const a = 0.345; // O-O hexagon edge length in normalized [-1, 1] disk coords
+  const a = 0.345; // O-O hexagon edge length in normalized disk coords
   const sqrt3 = Math.sqrt(3);
   const raw = [];
-  // Offset vertically by -a/2 so a full 6-member hexagon ring sits dead-center in the lens!
   const yOff = -a * 0.5;
 
-  for (let q = -4; q <= 4; q++) {
-    for (let p = -4; p <= 4; p++) {
+  for (let q = -5; q <= 5; q++) {
+    for (let p = -5; p <= 5; p++) {
       const ax = (p * sqrt3 + q * sqrt3 * 0.5) * a;
       const ay = q * 1.5 * a + yOff;
       const rA = Math.hypot(ax, ay);
-      if (rA <= 1.24) {
-        // Sublattice A: 3 neighbor edges at +90°, -150°, -30° -> donates H along -150° & -30° (bisector -90°)!
+      if (rA <= 1.76) {
         raw.push({ hx: ax, hy: ay, sub: 0, hAng: -Math.PI * 0.5, r: rA });
       }
       const bx = ax;
       const by = ay + a;
       const rB = Math.hypot(bx, by);
-      if (rB <= 1.24) {
-        // Sublattice B: 3 neighbor edges at -90°, +30°, +150° -> donates 1 in-plane H along -90° + 1 c-axis H!
+      if (rB <= 1.76) {
         raw.push({ hx: bx, hy: by, sub: 1, hAng: -Math.PI * 0.5, r: rB });
       }
     }
@@ -78,6 +79,13 @@ export class MicroscopeLoupe {
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
     this._rng = mulberry32(7331);
     this._lastMedium = null;
+
+    // Interactive optical controls: spin lock + scroll zoom
+    this.spinLocked = false;
+    this.zoom = 1.0;
+    this._smoothZoom = 1.0;
+    this._lastMeta = null;
+    this._lastActiveIons = 0;
 
     // Build SVG optical sightline connecting circular loupe rim to 3D probe
     this.svgEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -98,8 +106,21 @@ export class MicroscopeLoupe {
       <div class="loupe-header">
         <span class="loupe-tag">Microscope</span>
         <span class="loupe-phase" id="loupe-phase-badge">Liquid Water</span>
+        <button
+          type="button"
+          class="loupe-lock-btn"
+          id="loupe-lock-btn"
+          aria-pressed="false"
+          title="Lock microscope frame so molecules do not spin in eddies"
+        >
+          <svg class="loupe-lock-icon" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
+            <rect x="2.2" y="5.4" width="7.6" height="5.2" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.35"/>
+            <path class="loupe-lock-shackle" d="M3.8 5.4V3.6a2.2 2.2 0 0 1 3.85-1.45" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+          </svg>
+          <span class="loupe-lock-label">Lock</span>
+        </button>
       </div>
-      <div class="loupe-lens">
+      <div class="loupe-lens" title="Scroll to zoom microscope · Double-click to reset 1×">
         <canvas class="loupe-canvas"></canvas>
         <div class="loupe-vignette"></div>
       </div>
@@ -110,16 +131,74 @@ export class MicroscopeLoupe {
     `;
     this.parent.appendChild(this.rootEl);
 
+    this.lensEl = this.rootEl.querySelector('.loupe-lens');
     this.canvas = this.rootEl.querySelector('.loupe-canvas');
     this.ctx = this.canvas.getContext('2d');
     this.phaseBadgeEl = this.rootEl.querySelector('#loupe-phase-badge');
+    this.lockBtnEl = this.rootEl.querySelector('#loupe-lock-btn');
+    this.lockLabelEl = this.rootEl.querySelector('.loupe-lock-label');
+    this.lockShackleEl = this.rootEl.querySelector('.loupe-lock-shackle');
     this.tempEl = this.rootEl.querySelector('#loupe-temp-readout');
     this.bondsEl = this.rootEl.querySelector('#loupe-bonds-readout');
 
     this.canvas.width = Math.floor(this.size * this.dpr);
     this.canvas.height = Math.floor(this.size * this.dpr);
 
+    this._initInteractions();
     this._initParticles();
+  }
+
+  _initInteractions() {
+    this._onLockClick = (e) => {
+      e.stopPropagation();
+      this.spinLocked = !this.spinLocked;
+      this.lockBtnEl.classList.toggle('is-locked', this.spinLocked);
+      this.lockBtnEl.setAttribute('aria-pressed', String(this.spinLocked));
+      this.lockLabelEl.textContent = this.spinLocked ? 'Locked' : 'Lock';
+      if (this.lockShackleEl) {
+        this.lockShackleEl.setAttribute(
+          'd',
+          this.spinLocked
+            ? 'M3.8 5.4V3.8a2.2 2.2 0 0 1 4.4 0v1.6'
+            : 'M3.8 5.4V3.6a2.2 2.2 0 0 1 3.85-1.45',
+        );
+      }
+      if (this._lastMeta) {
+        this._render(this._lastMeta, this._lastActiveIons);
+      }
+    };
+
+    this._onLensWheel = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const delta = clamp(e.deltaY, -120, 120);
+      const factor = Math.exp(-delta * 0.0022);
+      this.zoom = clamp(this.zoom * factor, ZOOM_MIN, ZOOM_MAX);
+      // Respond immediately even while paused!
+      this._smoothZoom += (this.zoom - this._smoothZoom) * 0.45;
+      if (Math.abs(this.zoom - this._smoothZoom) < 0.004) this._smoothZoom = this.zoom;
+      if (this._lastMeta) {
+        this._render(this._lastMeta, this._lastActiveIons);
+      }
+    };
+
+    this._onLensDblClick = (e) => {
+      e.stopPropagation();
+      this.zoom = 1.0;
+      this._smoothZoom = 1.0;
+      if (this._lastMeta) {
+        this._render(this._lastMeta, this._lastActiveIons);
+      }
+    };
+
+    this._stopPointer = (e) => {
+      e.stopPropagation();
+    };
+
+    this.lockBtnEl.addEventListener('click', this._onLockClick);
+    this.lockBtnEl.addEventListener('pointerdown', this._stopPointer);
+    this.lensEl.addEventListener('wheel', this._onLensWheel, { passive: false });
+    this.lensEl.addEventListener('dblclick', this._onLensDblClick);
   }
 
   _initParticles() {
@@ -142,11 +221,11 @@ export class MicroscopeLoupe {
       inBubble: idx < 3, // 3 escaped molecules zip inside the boiling vapor cavity!
     }));
 
-    // 2. Gas-phase Steam H2O molecules (always evenly distributed via elastic collisions + toroidal wrap!)
+    // 2. Gas-phase Steam H2O molecules spread evenly across full zoom-out disk (r <= FIELD_WRAP_R)
     this.steamMols = [];
     for (let i = 0; i < N_STEAM_MOLS; i++) {
       const a = (i / N_STEAM_MOLS) * Math.PI * 2 + 0.35;
-      const rad = 0.26 + ((i * 37) % 10) * 0.062;
+      const rad = Math.sqrt((i + 0.5) / N_STEAM_MOLS) * (FIELD_WRAP_R - 0.08);
       const vAng = this._rng() * Math.PI * 2;
       const spd = 1.05 + this._rng() * 0.75;
       const x = Math.cos(a) * rad;
@@ -166,13 +245,13 @@ export class MicroscopeLoupe {
     this.airMols = [];
     for (let i = 0; i < N_AIR_MOLS; i++) {
       const a = (i / N_AIR_MOLS) * Math.PI * 2 + 0.22;
-      const rad = 0.20 + ((i * 53) % 10) * 0.068;
+      const rad = Math.sqrt((i + 0.5) / N_AIR_MOLS) * (FIELD_WRAP_R - 0.08);
       const vAng = this._rng() * Math.PI * 2;
       const spd = 0.52 + this._rng() * 0.42;
       const x = Math.cos(a) * rad;
       const y = Math.sin(a) * rad;
       this.airMols.push({
-        isOxygen: i % 5 === 1, // 3 O2 (~21%), 11 N2 (~79%)!
+        isOxygen: i % 5 === 1, // ~21% O2, ~79% N2!
         x,
         y,
         vx: Math.cos(vAng) * spd,
@@ -187,7 +266,7 @@ export class MicroscopeLoupe {
     this.ions = [];
     for (let i = 0; i < MAX_IONS; i++) {
       const a = (i / MAX_IONS) * Math.PI * 2 + 0.45;
-      const rad = 0.28 + (i % 3) * 0.21;
+      const rad = Math.sqrt((i + 0.45) / MAX_IONS) * (FIELD_WRAP_R - 0.18);
       this.ions.push({
         isSodium: i % 2 === 0,
         x: Math.cos(a) * rad,
@@ -207,8 +286,8 @@ export class MicroscopeLoupe {
   }
 
   updateLeaderLine(probeScreenX, probeScreenY) {
-    if (!this.rootEl || !this.svgEl) return;
-    const rect = this.rootEl.getBoundingClientRect();
+    if (!this.lensEl || !this.svgEl) return;
+    const rect = this.lensEl.getBoundingClientRect();
     const parentRect = this.parent.getBoundingClientRect();
     if (rect.width < 10) return;
 
@@ -294,16 +373,16 @@ export class MicroscopeLoupe {
       m.angVel *= 1.0 - stepDt * 0.4;
 
       const r = Math.hypot(m.x, m.y);
-      if (r > 1.04) {
+      if (r > FIELD_WRAP_R + 0.06) {
         const nx = m.x / r;
         const ny = m.y / r;
         const tang = (this._rng() - 0.5) * 0.24;
-        m.x = (-nx + -ny * tang) * 0.98;
-        m.y = (-ny + nx * tang) * 0.98;
+        m.x = (-nx + -ny * tang) * FIELD_WRAP_R;
+        m.y = (-ny + nx * tang) * FIELD_WRAP_R;
         const rNew = Math.hypot(m.x, m.y);
-        if (rNew > 0.99) {
-          m.x *= 0.98 / rNew;
-          m.y *= 0.98 / rNew;
+        if (rNew > FIELD_WRAP_R + 0.01) {
+          m.x *= FIELD_WRAP_R / rNew;
+          m.y *= FIELD_WRAP_R / rNew;
         }
         m.trail.length = 0;
         m.trail.push({ x: m.x, y: m.y });
@@ -339,6 +418,13 @@ export class MicroscopeLoupe {
       inHeadspace || saltFrac <= 0.002
         ? 0
         : Math.max(1, Math.min(MAX_IONS, Math.round(saltFrac * MAX_IONS)));
+
+    this._lastMeta = meta;
+    this._lastActiveIons = activeIons;
+
+    // Smooth optical zoom interpolation even on slow frames
+    this._smoothZoom += (this.zoom - this._smoothZoom) * 0.24;
+    if (Math.abs(this.zoom - this._smoothZoom) < 0.002) this._smoothZoom = this.zoom;
 
     // Reset trails cleanly when probe jumps across the waterline into a new medium
     if (this._lastMedium !== medium) {
@@ -404,20 +490,19 @@ export class MicroscopeLoupe {
     if (!isPaused) {
       const stepDt = Math.min(0.036, dt || 0.016);
       const energyGain = clamp(manifoldEnergy, 0.0, 1.4);
-      // Graftieaux Γ1 eddy spin rate: strictly 0.0 in straight laminar flow & wall shear,
-      // brisk unmistakable rotation (~2.0 to 4.8 rad/s) right inside real eddies!
-      // localCurl < 0 = clockwise eddy -> swirlDTheta > 0 = exact clockwise rotation in canvas!
-      const swirlOmega = clamp(localCurl * 7.6, -5.0, 5.0);
+      // Graftieaux Γ1 eddy spin rate: strictly 0 when user clicks "Lock" OR in straight laminar flow!
+      const effectiveCurl = this.spinLocked ? 0.0 : localCurl;
+      const swirlOmega = clamp(effectiveCurl * 7.6, -5.0, 5.0);
       const swirlDTheta = -swirlOmega * stepDt;
 
       if (inHeadspace) {
         // HEADSPACE GAS DYNAMICS: Dry Air (N2/O2), Humid Air, or Energetic Steam!
-        const nAirActive = clamp(Math.round(airFrac * N_AIR_MOLS), medium === 'steam' ? 1 : 4, N_AIR_MOLS);
+        const nAirActive = clamp(Math.round(airFrac * N_AIR_MOLS), medium === 'steam' ? 2 : 8, N_AIR_MOLS);
         const nSteamActive =
           medium === 'steam'
-            ? clamp(Math.round(5 + steamFrac * (N_STEAM_MOLS - 5)), 5, N_STEAM_MOLS)
+            ? clamp(Math.round(10 + steamFrac * (N_STEAM_MOLS - 10)), 10, N_STEAM_MOLS)
             : medium === 'humid_air'
-              ? clamp(Math.round(steamFrac * 14), 1, 3)
+              ? clamp(Math.round(steamFrac * 24), 2, 6)
               : 0;
 
         const tempFactor = Math.sqrt(clamp((temp + 273.15) / 293.15, 0.72, 1.55));
@@ -444,6 +529,7 @@ export class MicroscopeLoupe {
         const sinS = hasLiqSwirl ? Math.sin(liqSwirlDTheta) : 0.0;
 
         // Step dissolved Na+ / Cl- salt ions when Salt > 0%
+        const ionBound = FIELD_WRAP_R - 0.14;
         for (let k = 0; k < activeIons; k++) {
           const ion = this.ions[k];
           const mob = isPureIce ? 0.04 : 0.45 + energyGain * 0.45;
@@ -458,9 +544,9 @@ export class MicroscopeLoupe {
           ion.x += ion.vx * stepDt;
           ion.y += ion.vy * stepDt;
           const r = Math.hypot(ion.x, ion.y);
-          if (r > 0.80) {
-            ion.x *= 0.80 / r;
-            ion.y *= 0.80 / r;
+          if (r > ionBound) {
+            ion.x *= ionBound / r;
+            ion.y *= ionBound / r;
             ion.vx *= -0.7;
             ion.vy *= -0.7;
           }
@@ -474,18 +560,16 @@ export class MicroscopeLoupe {
             bb.cycle -= 1.0;
             bb.x = (this._rng() - 0.5) * 0.26;
           }
-          // Smooth growth from nascent micro-bubble -> luminous central cavity -> buoyant rise
           const grow = Math.sin(bb.cycle * Math.PI);
           bb.r = 0.14 + Math.pow(grow, 0.62) * (0.24 + boilIntensity * 0.12);
           bb.y = 0.20 - bb.cycle * 0.42;
         }
 
-        // Step 30 H2O molecules
+        // Step condensed H2O molecules across extended zoom-out field
         const bb = this.boilBubble;
         for (let i = 0; i < N_LIQUID_MAX; i++) {
           const m = this.waters[i];
 
-          // In Boiling Water: 3 escaped vapor molecules zip rapidly INSIDE the glowing bubble cavity!
           if (isBoiling && m.inBubble) {
             const sp = 1.65 + boilIntensity * 0.95;
             m.vx += (this._rng() - 0.5) * 9.0 * stepDt;
@@ -517,8 +601,6 @@ export class MicroscopeLoupe {
           m.vibPhase += stepDt * (8.0 + thermalNorm * 18.0);
 
           if (solidFrac > 0.12) {
-            // Hexagonal Ice Ih Crystal Lattice lock!
-            // Salt ions physically wedge nearby lattice sites off-register when Salt > 0%
             let wedgeX = 0;
             let wedgeY = 0;
             for (let k = 0; k < activeIons; k++) {
@@ -533,8 +615,6 @@ export class MicroscopeLoupe {
               }
             }
 
-            // Crisp sub-pixel phonon vibration in cold Solid Ice (Fixed Point -> nearly zero motion!)
-            // Grows noticeably as Ice warms toward Melt Point!
             const warmNearMelt = clamp((temp + 24.0) / 26.0, 0.0, 1.0);
             const vibAmp = isPureIce
               ? 0.002 + warmNearMelt * 0.007 + energyGain * 0.012
@@ -553,29 +633,24 @@ export class MicroscopeLoupe {
           }
 
           if (liquidFrac > 0.08) {
-            // Dense Liquid / Boiling Water synced directly to the macro streamlines:
-            // - Straight laminar flow (localCurl === 0): smooth linear streaming along (localVx, -localVy), zero spin!
-            // - Eddy core (|localCurl| > 0): brisk collective orbital rotation matching the swirling streamlines!
             const boilKick = isBoiling ? 2.4 + boilIntensity * 3.8 : 0.0;
-            const inEddy = clamp(Math.abs(localCurl) * 2.5, 0.0, 1.0);
+            const inEddy = clamp(Math.abs(effectiveCurl) * 2.5, 0.0, 1.0);
             const jitter = 0.45 + thermalNorm * 1.05 + energyGain * 1.45 + boilKick;
             const flowGain = isBoiling ? 1.35 : 2.35;
             const drag = isBoiling ? 1.85 : 2.50;
 
             m.vx += ((this._rng() - 0.5) * jitter + localVx * flowGain - m.vx * drag) * stepDt * liquidFrac;
             m.vy += ((this._rng() - 0.5) * jitter - localVy * flowGain - m.vy * drag) * stepDt * liquidFrac;
-            // Calm individual wobble in straight laminar flow; livelier rotational agitation in eddies/boiling
             const rotJitter = 1.1 + inEddy * 2.4 + boilKick * 2.8;
             m.angVel += ((this._rng() - 0.5) * rotJitter - m.angVel * 2.6) * stepDt * liquidFrac;
 
-            // Pairwise WCA steric repulsion keeps dense liquid evenly packed without overlap!
             for (let j = i + 1; j < N_LIQUID_MAX; j++) {
               const o = this.waters[j];
               if (isBoiling && o.inBubble) continue;
               const dx = m.x - o.x;
               const dy = m.y - o.y;
               const d2 = dx * dx + dy * dy;
-              const minD = 0.255;
+              const minD = 0.265;
               if (d2 < minD * minD && d2 > 1e-5) {
                 const d = Math.sqrt(d2);
                 const push = ((minD - d) / d) * 4.2 * liquidFrac * stepDt;
@@ -586,7 +661,6 @@ export class MicroscopeLoupe {
               }
             }
 
-            // In Boiling Water: push liquid shell cleanly outside the expanding vapor bubble interface!
             if (isBoiling) {
               const dxB = m.x - bb.x;
               const dyB = m.y - bb.y;
@@ -603,7 +677,6 @@ export class MicroscopeLoupe {
               }
             }
 
-            // Hydration shell dipole alignment around dissolved Na+ / Cl- ions
             if (activeIons > 0) {
               for (let k = 0; k < activeIons; k++) {
                 const ion = this.ions[k];
@@ -628,7 +701,6 @@ export class MicroscopeLoupe {
             m.vy = (m.vy / sp) * maxSp;
           }
 
-          // Exact area-preserving Cauchy-Stokes vortex rotation (swirls molecules cleanly in eddy cores!)
           if (hasLiqSwirl) {
             const rx = m.x * cosS - m.y * sinS;
             const ry = m.x * sinS + m.y * cosS;
@@ -645,12 +717,12 @@ export class MicroscopeLoupe {
           m.y += m.vy * stepDt;
           m.ang += m.angVel * stepDt;
 
-          // Toroidal circular wrap for moving liquid so convection flows seamlessly across the aperture
+          // Extended periodic toroidal circular wrap covering full 0.62x zoom-out aperture
           if (!isPureIce) {
             const r = Math.hypot(m.x, m.y);
-            if (r > 0.99) {
-              m.x = -m.x * 0.94;
-              m.y = -m.y * 0.94;
+            if (r > FIELD_WRAP_R) {
+              m.x = -m.x * ((FIELD_WRAP_R - 0.05) / r);
+              m.y = -m.y * ((FIELD_WRAP_R - 0.05) / r);
             }
           }
         }
@@ -720,8 +792,7 @@ export class MicroscopeLoupe {
   }
 
   // Crisp diatomic Air molecule: N2 (steel-blue dumbbell) or O2 (crimson dumbbell)
-  _drawDiatomicMolecule(ctx, cx, cy, ang, isOxygen, trail, toPxX, toPxY) {
-    // Sleek subtle curved motion arc (matching Lens 5 of microscope_states_lookdev!)
+  _drawDiatomicMolecule(ctx, cx, cy, ang, isOxygen, trail, toPxX, toPxY, scale = 1.0) {
     if (trail && trail.length >= 2) {
       ctx.save();
       ctx.lineCap = 'round';
@@ -730,7 +801,7 @@ export class MicroscopeLoupe {
         ctx.strokeStyle = isOxygen
           ? `rgba(255, 160, 148, ${(f * 0.24).toFixed(3)})`
           : `rgba(148, 202, 246, ${(f * 0.24).toFixed(3)})`;
-        ctx.lineWidth = 1.1 + f * 1.1;
+        ctx.lineWidth = (1.1 + f * 1.1) * scale;
         ctx.beginPath();
         ctx.moveTo(toPxX(trail[t - 1].x), toPxY(trail[t - 1].y));
         ctx.lineTo(toPxX(trail[t].x), toPxY(trail[t].y));
@@ -739,8 +810,8 @@ export class MicroscopeLoupe {
       ctx.restore();
     }
 
-    const halfSep = isOxygen ? 5.6 : 5.3;
-    const rad = isOxygen ? 5.0 : 5.2;
+    const halfSep = (isOxygen ? 5.6 : 5.3) * scale;
+    const rad = (isOxygen ? 5.0 : 5.2) * scale;
     const dx = Math.cos(ang) * halfSep;
     const dy = Math.sin(ang) * halfSep;
     const x1 = cx - dx;
@@ -748,9 +819,8 @@ export class MicroscopeLoupe {
     const x2 = cx + dx;
     const y2 = cy + dy;
 
-    // Metallic covalent double/triple bond neck
     ctx.strokeStyle = isOxygen ? 'rgba(248, 186, 178, 0.80)' : 'rgba(176, 214, 246, 0.80)';
-    ctx.lineWidth = 2.8;
+    ctx.lineWidth = 2.8 * scale;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(x1, y1);
@@ -767,12 +837,10 @@ export class MicroscopeLoupe {
   }
 
   _drawOpticalReticle(ctx, cx, cy, radius) {
-    // Precision graduated dark-field reticle (matches microscope_states_lookdev!)
     ctx.save();
     ctx.strokeStyle = 'rgba(182, 218, 240, 0.13)';
     ctx.lineWidth = 0.9;
 
-    // Outer subtle ring & inner measurement ring
     ctx.beginPath();
     ctx.arc(cx, cy, radius * 0.56, 0, Math.PI * 2);
     ctx.moveTo(cx - radius * 0.94, cy);
@@ -781,7 +849,6 @@ export class MicroscopeLoupe {
     ctx.lineTo(cx, cy + radius * 0.94);
     ctx.stroke();
 
-    // Fine graduated reticle ticks along both axes
     ctx.beginPath();
     for (let k = -4; k <= 4; k++) {
       if (k === 0) continue;
@@ -793,26 +860,68 @@ export class MicroscopeLoupe {
       ctx.lineTo(cx + tick, cy + off);
     }
     ctx.stroke();
+    ctx.restore();
+  }
 
-    // Subtle 1 nm micrometer scale bar at lower optical edge
-    const barW = 28;
-    const barY = cy + radius * 0.78;
-    ctx.strokeStyle = 'rgba(204, 232, 246, 0.42)';
-    ctx.lineWidth = 1.2;
+  // Drawn on top of molecules so scale bar & zoom badge stay razor-legible even at 0.62× zoom-out
+  _drawOpticalHud(ctx, cx, cy, radius, zoom = 1.0) {
+    ctx.save();
+
+    // Physically true optical nanometer scale bar adapting cleanly to zoom (2 nm / 1 nm / 0.5 nm)
+    let nmVal = 1.0;
+    let nmLabel = '1 nm';
+    if (zoom >= 1.55) {
+      nmVal = 0.5;
+      nmLabel = '0.5 nm';
+    } else if (zoom <= 0.78) {
+      nmVal = 2.0;
+      nmLabel = '2 nm';
+    }
+    const barW = 28 * nmVal * zoom;
+    const barY = cy + radius * 0.80;
+
+    // Subtle dark pill behind scale bar + label
+    const pillW = Math.max(barW + 14, 42);
+    const pillH = 21;
+    const pillX = cx - pillW * 0.5;
+    const pillY = barY - 15.5;
+    ctx.fillStyle = 'rgba(6, 16, 26, 0.72)';
+    ctx.beginPath();
+    ctx.roundRect(pillX, pillY, pillW, pillH, 6);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(216, 240, 252, 0.78)';
+    ctx.lineWidth = 1.25;
     ctx.beginPath();
     ctx.moveTo(cx - barW * 0.5, barY);
     ctx.lineTo(cx + barW * 0.5, barY);
-    ctx.moveTo(cx - barW * 0.5, barY - 2.5);
-    ctx.lineTo(cx - barW * 0.5, barY + 2.5);
-    ctx.moveTo(cx + barW * 0.5, barY - 2.5);
-    ctx.lineTo(cx + barW * 0.5, barY + 2.5);
+    ctx.moveTo(cx - barW * 0.5, barY - 2.6);
+    ctx.lineTo(cx - barW * 0.5, barY + 2.6);
+    ctx.moveTo(cx + barW * 0.5, barY - 2.6);
+    ctx.lineTo(cx + barW * 0.5, barY + 2.6);
     ctx.stroke();
 
-    ctx.fillStyle = 'rgba(204, 232, 246, 0.52)';
-    ctx.font = '500 8px "JetBrains Mono", monospace';
+    ctx.fillStyle = 'rgba(226, 244, 254, 0.90)';
+    ctx.font = '500 8.5px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
-    ctx.fillText('1 nm', cx, barY - 3);
+    ctx.fillText(nmLabel, cx, barY - 3.2);
+
+    // Subtle zoom readout pill along top inside edge when zoomed away from 1.0x
+    if (Math.abs(zoom - 1.0) > 0.035) {
+      const zLabel = `${zoom.toFixed(1)}×`;
+      const zPillW = 32;
+      const zPillH = 14;
+      const zY = cy - radius * 0.86;
+      ctx.fillStyle = 'rgba(6, 16, 26, 0.72)';
+      ctx.beginPath();
+      ctx.roundRect(cx - zPillW * 0.5, zY - 1.5, zPillW, zPillH, 7);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(212, 238, 252, 0.92)';
+      ctx.textBaseline = 'top';
+      ctx.fillText(zLabel, cx, zY + 1.2);
+    }
     ctx.restore();
   }
 
@@ -828,6 +937,8 @@ export class MicroscopeLoupe {
       hBondFrac,
     } = meta;
 
+    const zoom = this._smoothZoom;
+
     ctx.save();
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, size, size);
@@ -835,8 +946,9 @@ export class MicroscopeLoupe {
     const cx = size * 0.5;
     const cy = size * 0.5;
     const radius = size * 0.48;
-    const toPxX = (nx) => cx + nx * radius * 0.90;
-    const toPxY = (ny) => cy + ny * radius * 0.90;
+    const pxScale = radius * 0.90 * zoom;
+    const toPxX = (nx) => cx + nx * pxScale;
+    const toPxY = (ny) => cy + ny * pxScale;
 
     // 1. Deep optical dark-field backdrop subtly keyed to physical medium
     const bgGrad = ctx.createRadialGradient(cx, cy * 0.86, 8, cx, cy, radius * 1.08);
@@ -859,7 +971,6 @@ export class MicroscopeLoupe {
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, size, size);
 
-    // Clip cleanly to circular optical lens
     ctx.save();
     ctx.beginPath();
     ctx.arc(cx, cy, radius, 0, Math.PI * 2);
@@ -868,24 +979,19 @@ export class MicroscopeLoupe {
     this._drawOpticalReticle(ctx, cx, cy, radius);
 
     if (inHeadspace) {
-      // =========================================================================
-      // HEADSPACE GAS RENDER: Dry Air (N2 / O2), Humid Air, or Energetic Steam!
-      // =========================================================================
-      const nAirActive = clamp(Math.round(airFrac * N_AIR_MOLS), medium === 'steam' ? 1 : 4, N_AIR_MOLS);
+      const nAirActive = clamp(Math.round(airFrac * N_AIR_MOLS), medium === 'steam' ? 2 : 8, N_AIR_MOLS);
       const nSteamActive =
         medium === 'steam'
-          ? clamp(Math.round(5 + steamFrac * (N_STEAM_MOLS - 5)), 5, N_STEAM_MOLS)
+          ? clamp(Math.round(10 + steamFrac * (N_STEAM_MOLS - 10)), 10, N_STEAM_MOLS)
           : medium === 'humid_air'
-            ? clamp(Math.round(steamFrac * 14), 1, 3)
+            ? clamp(Math.round(steamFrac * 24), 2, 6)
             : 0;
 
-      // Draw diatomic Air (N2 / O2) molecules
       for (let i = 0; i < nAirActive; i++) {
         const a = airMols[i];
-        this._drawDiatomicMolecule(ctx, toPxX(a.x), toPxY(a.y), a.ang, a.isOxygen, a.trail, toPxX, toPxY);
+        this._drawDiatomicMolecule(ctx, toPxX(a.x), toPxY(a.y), a.ang, a.isOxygen, a.trail, toPxX, toPxY, zoom);
       }
 
-      // Draw high-velocity Steam H2O gas molecules with sleek curved kinetic streaks!
       for (let i = 0; i < nSteamActive; i++) {
         const s = steamMols[i];
         if (s.trail.length >= 2) {
@@ -894,7 +1000,7 @@ export class MicroscopeLoupe {
           for (let t = 1; t < s.trail.length; t++) {
             const f = t / s.trail.length;
             ctx.strokeStyle = `rgba(220, 238, 250, ${(f * 0.34).toFixed(3)})`;
-            ctx.lineWidth = 1.2 + f * 1.4;
+            ctx.lineWidth = (1.2 + f * 1.4) * zoom;
             ctx.beginPath();
             ctx.moveTo(toPxX(s.trail[t - 1].x), toPxY(s.trail[t - 1].y));
             ctx.lineTo(toPxX(s.trail[t].x), toPxY(s.trail[t].y));
@@ -902,30 +1008,27 @@ export class MicroscopeLoupe {
           }
           ctx.restore();
         }
-        this._drawWaterMolecule(ctx, toPxX(s.x), toPxY(s.y), s.ang, 1.0, false);
+        this._drawWaterMolecule(ctx, toPxX(s.x), toPxY(s.y), s.ang, zoom, false);
       }
     } else {
-      // =========================================================================
-      // CONDENSED PHASE RENDER: Hexagonal Ice Ih / Liquid / Boiling Water!
-      // =========================================================================
       const isIceLattice = medium === 'ice' && solidFrac > 0.78;
       const isBoiling = medium === 'boiling';
       const bb = this.boilBubble;
+      const molBaseScale = isBoiling ? 0.92 : 0.96;
 
-      // 1. Directional H->O Cyan Dashed Hydrogen Bonds!
+      // 1. Directional H->O Cyan Dashed Hydrogen Bonds (zoom-invariant normalized geometry!)
       if (hBondFrac > 0.05) {
-        const bondLenNorm = (9.0 / (radius * 0.90));
+        const bondLenNorm = (9.0 * molBaseScale) / (radius * 0.90);
         const maxHODist = isIceLattice ? 0.34 : 0.31;
         ctx.save();
-        ctx.setLineDash([2.4, 2.8]);
+        ctx.setLineDash([2.4 * zoom, 2.8 * zoom]);
         ctx.lineCap = 'round';
-        ctx.lineWidth = isIceLattice ? 1.7 : 1.45;
+        ctx.lineWidth = (isIceLattice ? 1.7 : 1.45) * Math.max(0.75, Math.min(1.6, zoom));
 
         for (let i = 0; i < N_LIQUID_MAX; i++) {
           const mi = waters[i];
           if (isBoiling && mi.inBubble) continue;
 
-          // Compute exact donor H positions in normalized disk coordinates
           const donorArms =
             isIceLattice && mi.sub === 1
               ? [[-Math.PI * 0.5]]
@@ -938,7 +1041,6 @@ export class MicroscopeLoupe {
             const hx = mi.x + ux * bondLenNorm;
             const hy = mi.y + uy * bondLenNorm;
 
-            // Find best aligned acceptor Oxygen among neighbors
             let bestJ = -1;
             let bestScore = 0;
             for (let j = 0; j < N_LIQUID_MAX; j++) {
@@ -968,14 +1070,16 @@ export class MicroscopeLoupe {
               const py1 = toPxY(hy);
               const px2 = toPxX(mj.x);
               const py2 = toPxY(mj.y);
-              // Trim endpoints cleanly to atom surfaces so cyan dashes bridge H surface -> O surface!
               const ddx = px2 - px1;
               const ddy = py2 - py1;
               const dd = Math.hypot(ddx, ddy) + 1e-4;
-              const sx = px1 + (ddx / dd) * 4.0;
-              const sy = py1 + (ddy / dd) * 4.0;
-              const ex = px2 - (ddx / dd) * 6.5;
-              const ey = py2 - (ddy / dd) * 6.5;
+              const trimStart = 3.8 * molBaseScale * zoom;
+              const trimEnd = 6.4 * molBaseScale * zoom;
+              if (dd <= trimStart + trimEnd + 1.0) continue;
+              const sx = px1 + (ddx / dd) * trimStart;
+              const sy = py1 + (ddy / dd) * trimStart;
+              const ex = px2 - (ddx / dd) * trimEnd;
+              const ey = py2 - (ddy / dd) * trimEnd;
 
               ctx.strokeStyle = isIceLattice
                 ? `rgba(116, 232, 255, ${(0.45 + strength * 0.50).toFixed(2)})`
@@ -990,13 +1094,12 @@ export class MicroscopeLoupe {
         ctx.restore();
       }
 
-      // 2. Boiling Water Luminous Shimmering Vapor Bubble Nucleation Cavity (Lens 3 lookdev!)
+      // 2. Boiling Water Luminous Shimmering Vapor Bubble Nucleation Cavity
       if (isBoiling) {
         const bx = toPxX(bb.x);
         const by = toPxY(bb.y);
-        const br = bb.r * radius * 0.90;
+        const br = bb.r * pxScale;
 
-        // Translucent bright vapor cavity interior
         const cavGrad = ctx.createRadialGradient(bx - br * 0.28, by - br * 0.28, br * 0.08, bx, by, br);
         cavGrad.addColorStop(0.0, 'rgba(218, 244, 255, 0.34)');
         cavGrad.addColorStop(0.62, 'rgba(130, 198, 228, 0.16)');
@@ -1007,16 +1110,14 @@ export class MicroscopeLoupe {
         ctx.arc(bx, by, br, 0, Math.PI * 2);
         ctx.fill();
 
-        // Crisp shimmering liquid-vapor phase boundary meniscus ring
         ctx.strokeStyle = `rgba(218, 246, 255, ${(0.55 + boilIntensity * 0.30).toFixed(2)})`;
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = 1.6 * Math.max(0.8, Math.min(1.5, zoom));
         ctx.beginPath();
         ctx.arc(bx, by, br, 0, Math.PI * 2);
         ctx.stroke();
 
-        // Glossy top-left bubble crescent highlight
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.58)';
-        ctx.lineWidth = 2.0;
+        ctx.lineWidth = 2.0 * Math.max(0.8, Math.min(1.5, zoom));
         ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.arc(bx, by, br * 0.82, Math.PI * 1.12, Math.PI * 1.46);
@@ -1025,14 +1126,15 @@ export class MicroscopeLoupe {
 
       // 3. Dissolved Na+ / Cl- Ions (ONLY when Salt > 0%!)
       if (activeIons > 0) {
-        ctx.font = '600 9px "JetBrains Mono", monospace';
+        const fontPx = Math.max(7, Math.round(9 * zoom));
+        ctx.font = `600 ${fontPx}px "JetBrains Mono", monospace`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         for (let k = 0; k < activeIons; k++) {
           const ion = ions[k];
           const px = toPxX(ion.x);
           const py = toPxY(ion.y);
-          const r = ion.isSodium ? 7.4 : 8.6;
+          const r = (ion.isSodium ? 7.4 : 8.6) * zoom;
 
           const halo = ctx.createRadialGradient(px, py, r * 0.4, px, py, r * 2.4);
           if (ion.isSodium) {
@@ -1059,14 +1161,16 @@ export class MicroscopeLoupe {
         }
       }
 
-      // 4. Draw 30 H2O molecules (exact CPK ball-and-stick proportions)
-      const molScale = isBoiling ? 0.92 : 0.96;
+      // 4. Draw condensed H2O molecules at exact optical zoom scale
+      const molScale = molBaseScale * zoom;
       for (let i = 0; i < N_LIQUID_MAX; i++) {
         const m = waters[i];
         const useB = isIceLattice && m.sub === 1;
         this._drawWaterMolecule(ctx, toPxX(m.x), toPxY(m.y), m.ang, molScale, useB);
       }
     }
+
+    this._drawOpticalHud(ctx, cx, cy, radius, zoom);
 
     ctx.restore(); // End circular lens clip
 
@@ -1084,6 +1188,14 @@ export class MicroscopeLoupe {
   }
 
   dispose() {
+    if (this.lockBtnEl && this._onLockClick) {
+      this.lockBtnEl.removeEventListener('click', this._onLockClick);
+      this.lockBtnEl.removeEventListener('pointerdown', this._stopPointer);
+    }
+    if (this.lensEl && this._onLensWheel) {
+      this.lensEl.removeEventListener('wheel', this._onLensWheel);
+      this.lensEl.removeEventListener('dblclick', this._onLensDblClick);
+    }
     if (this.rootEl && this.rootEl.parentNode) this.rootEl.parentNode.removeChild(this.rootEl);
     if (this.svgEl && this.svgEl.parentNode) this.svgEl.parentNode.removeChild(this.svgEl);
   }
