@@ -48,6 +48,7 @@ const valCurrent = document.getElementById('val-current');
 const valAngle = document.getElementById('val-angle');
 
 const presetButtons = Array.from(document.querySelectorAll('.preset-btn'));
+const btnLamp = document.getElementById('btn-lamp');
 const btnRock = document.getElementById('btn-rock');
 const btnDisturb = document.getElementById('btn-disturb');
 const btnClearTrail = document.getElementById('btn-clear-trail');
@@ -67,7 +68,7 @@ let lastProbeClearY = 34;
 
 let isPaused = false;
 let activePresetKey = 'periodic';
-const worldTraceModes = { stream: 'flow', city: 'flow', pendulum: 'flow', murmuration: 'flow' };
+const worldTraceModes = { stream: 'flow', city: 'flow', pendulum: 'flow', phase: 'flow' };
 let stepAccum = 0;
 let stepsSinceSample = 0;
 
@@ -90,6 +91,9 @@ function getTraceMeta() {
   if (typeof sim.sampleEnergyMeta === 'function') {
     return sim.sampleEnergyMeta();
   }
+  if (typeof sim.samplePhaseMeta === 'function') {
+    return sim.samplePhaseMeta(worldScene.probeGx, worldScene.probeGy);
+  }
   if (typeof sim.sampleOrderMeta === 'function') {
     return sim.sampleOrderMeta();
   }
@@ -107,6 +111,10 @@ function syncTraceReadingNow() {
     const e = Math.abs(meta.energy) < 0.005 ? 0 : meta.energy;
     const sign = e > 0 ? '+' : e < 0 ? '−' : ' ';
     traceReading.textContent = `E ${sign}${Math.abs(e).toFixed(2)}`;
+  } else if (mode === 'phase' && meta && meta.temp !== undefined) {
+    const t = meta.temp;
+    const sign = t < -0.05 ? '−' : '';
+    traceReading.textContent = `${sign}${Math.abs(t).toFixed(0)}°C · ${meta.phaseLabel || 'Liquid'}`;
   } else if (mode === 'order' && meta && meta.order !== undefined) {
     traceReading.textContent = `Φ ${Math.max(0, Math.min(1, meta.order)).toFixed(2)}`;
   } else if (meta && meta.angleDeg !== undefined) {
@@ -158,11 +166,23 @@ function syncPaceUI() {
   }
 }
 
+function syncSecondaryToggle() {
+  if (!btnLamp || !activeWorld || !sim) return;
+  const cfg = activeWorld.secondaryToggle;
+  btnLamp.hidden = !cfg;
+  if (!cfg) return;
+  const isOn = cfg.isOn(sim);
+  btnLamp.classList.toggle('is-active', isOn);
+  btnLamp.textContent = isOn ? cfg.onLabel : cfg.offLabel;
+  btnLamp.title = cfg.title;
+}
+
 function syncBarrierButton() {
   if (!activeWorld || !sim) return;
   const active = activeWorld.isBarrierActive(sim);
   btnRock.classList.toggle('is-active', active);
   btnRock.textContent = active ? activeWorld.barrierParkLabel : activeWorld.barrierPlaceLabel;
+  syncSecondaryToggle();
 }
 
 function applySliderBounds(inputEl, cfg) {
@@ -362,12 +382,12 @@ for (const tab of worldTabs) {
   tab.addEventListener('click', () => {
     switchWorld(
       tab.dataset.world,
-      tab.dataset.world === 'pendulum' || tab.dataset.world === 'murmuration'
+      tab.dataset.world === 'pendulum' || tab.dataset.world === 'phase'
     );
   });
 }
 
-// Graph display mode toggle (Flow <-> Pop / Cap on City; Angle <-> Energy on Pendulum)
+// Graph display mode toggle (Flow <-> Pop / Cap on City; Angle <-> Energy on Pendulum; Flow <-> Temp on Phase Change)
 for (const btn of traceModeBtns) {
   btn.addEventListener('click', () => {
     if (!activeWorld) return;
@@ -402,8 +422,11 @@ sliderCount.addEventListener('input', () => {
   const val = activeWorld.sliderConfig.count.isFloat
     ? parseFloat(sliderCount.value)
     : parseInt(sliderCount.value, 10);
-  sim.setParams({ gridCount: val }, false);
+  const extra =
+    activeWorld.id === 'phase' && val > 0 && !sim.lampOn ? { gridCount: val, lampOn: true } : { gridCount: val };
+  sim.setParams(extra, false);
   syncSliderReadouts();
+  syncBarrierButton();
   worldScene.syncRockFromSim();
   worldScene.markDirty();
 });
@@ -428,6 +451,7 @@ sliderStiffness.addEventListener('input', () => {
   setActivePresetButton(null);
   sim.setParams({ stiffness: parseFloat(sliderStiffness.value) }, false);
   syncSliderReadouts();
+  worldScene.syncRockFromSim();
   worldScene.markDirty();
 });
 
@@ -444,10 +468,27 @@ sliderAngle.addEventListener('input', () => {
   const val = activeWorld.sliderConfig.angle.isDegrees ? (raw * Math.PI) / 180 : raw;
   sim.setParams({ flowAngle: val }, false);
   syncSliderReadouts();
+  worldScene.syncRockFromSim();
   worldScene.markDirty();
 });
 
-// Place / Park Rock (Stream), Close / Open Bridge (City), or Swing Up / Free Swing (Pendulum)
+// Optional secondary instrument toggle (Heat Lamp On / Off on Phase Change)
+if (btnLamp) {
+  btnLamp.addEventListener('click', () => {
+    if (!activeWorld || !activeWorld.secondaryToggle || !sim) return;
+    setActivePresetButton(null);
+    activeWorld.secondaryToggle.toggle(sim, worldScene);
+    // If turning lamp on while slider sat at 0%, bump to a helpful 60% warmth immediately!
+    if (sim.lampOn && sim.gridCount <= 1) {
+      sim.setParams({ gridCount: 60 }, false);
+    }
+    syncSliderReadouts();
+    syncBarrierButton();
+    worldScene.syncRockFromSim();
+  });
+}
+
+// Place / Park Rock (Stream), Close / Open Bridge (City), Swing Up (Pendulum), or Insert Chill Rod (Phase)
 btnRock.addEventListener('click', () => {
   setActivePresetButton(null);
   activeWorld.toggleBarrier(sim, worldScene);

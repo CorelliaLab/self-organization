@@ -1,12 +1,12 @@
 import { FluidRudderSim } from '../sim/fluidRudderSim.js';
 import { CityGrowthSim } from '../sim/cityGrowthSim.js';
 import { PendulumSim } from '../sim/pendulumSim.js';
-import { MurmurationSim } from '../sim/murmurationSim.js';
+import { PhaseChangeSim } from '../sim/phaseChangeSim.js';
 import { PRESETS as STREAM_PRESETS } from '../sim/presets.js';
 import { OceanScene } from '../views/oceanScene.js';
 import { CityScene } from '../views/cityScene.js';
 import { PendulumScene } from '../views/pendulumScene.js';
-import { MurmurationScene } from '../views/murmurationScene.js';
+import { PhaseChangeScene } from '../views/phaseChangeScene.js';
 
 // Unified Multi-Demo World Registry
 // -----------------------------------------------------------------------------
@@ -152,66 +152,79 @@ const PENDULUM_PRESETS = {
   },
 };
 
-const MURMURATION_PRESETS = {
+const PHASE_PRESETS = {
   laminar: {
-    label: 'Scattered',
-    gridCount: 220,        // 220 independent starlings below the Vicsek alignment threshold
-    rudderSpacing: 0.02,   // Alignment ~0 -> individual birds ignore neighbors
-    rudderSize: 0.06,      // Cohesion ~0
-    stiffness: 2.0,        // Short 2.0 m vision
-    current: 0.78,         // High individual noise eta -> disordered gas Fixed Point!
-    flowAngle: 0.90,
-    verticalWaveGain: 0.0,
-    hawkActive: false,
-    seedCoherent: false,
-    warmupSteps: 140,
+    label: 'Solid Ice',
+    gridCount: 0,           // Lamp heat 0%
+    lampOn: false,          // Heat lamp switched off
+    lampXFrac: 0.34,
+    rudderSpacing: -12,     // Ambient -12°C -> gleaming hexagonal crystalline ice block!
+    rudderSize: 0,          // Pure H2O (0% Salt -> zero Na+/Cl- ions!)
+    stiffness: 1.00,        // 1.00 atm
+    current: 0.40,
+    flowAngle: 0.55,
+    chillRodActive: false,
+    chillXFrac: 0.74,
+    probeXFrac: 0.45,
+    probeYFrac: 0.46,
+    warmupSteps: 100,
     preSampleFrames: 180,
   },
   periodic: {
-    label: 'Ribbon Mill',
-    gridCount: 280,        // 280 starlings locked above the Vicsek phase transition!
-    rudderSpacing: 0.90,   // Crisp local alignment -> Phi ~ 0.99
-    rudderSize: 0.72,      // Cohesive sky ribbon banking in a grand circle -> Periodic Orbit!
-    stiffness: 3.8,        // 3.8 m neighbor vision
-    current: 0.04,         // Low noise
-    flowAngle: 1.05,
-    verticalWaveGain: 0.0,
-    hawkActive: false,
-    seedCoherent: true,
-    warmupSteps: 360,
+    label: 'Convection',
+    gridCount: 54,          // Moderate off-center infrared heat lamp
+    lampOn: true,
+    lampXFrac: 0.32,
+    rudderSpacing: 18,      // Ambient 18°C -> 100% liquid Rayleigh-Bénard roll -> Periodic Orbit!
+    rudderSize: 0,          // Pure H2O (0% Salt)
+    stiffness: 1.00,
+    current: 0.34,
+    flowAngle: 0.55,
+    chillRodActive: false,
+    chillXFrac: 0.74,
+    probeXFrac: 0.42,
+    probeYFrac: 0.48,
+    initTempOffset: 24,
+    warmupSteps: 560,
     preSampleFrames: 340,
   },
   quasi: {
-    label: 'Murmuration',
-    gridCount: 300,        // 300 starlings riding golden-hour sunset thermals
-    rudderSpacing: 0.82,   // High local alignment
-    rudderSize: 0.60,      // Graceful breathing cohesion -> 3D undulating Quasi-Periodic torus!
-    stiffness: 3.6,
-    current: 0.07,
-    flowAngle: 1.05,
-    verticalWaveGain: 0.56,
-    hawkActive: false,
-    seedCoherent: true,
-    warmupSteps: 620,
-    preSampleFrames: 340,
+    label: 'Double Eddy',
+    gridCount: 78,          // Strong left Heat Lamp opposed by right Copper Chill Rod!
+    lampOn: true,
+    lampXFrac: 0.28,
+    rudderSpacing: 22,      // Ambient 22°C -> frost encases Chill Rod while dual eddies swirl in center!
+    rudderSize: 15,         // Light dissolved NaCl ions visible in the Microscope Loupe
+    stiffness: 1.00,
+    current: 0.26,
+    flowAngle: 0.48,
+    chillRodActive: true,
+    chillXFrac: 0.74,
+    probeXFrac: 0.48,
+    probeYFrac: 0.48,
+    warmupSteps: 360,
+    preSampleFrames: 320,
   },
   chaotic: {
-    label: 'Hawk Attack',
-    gridCount: 280,        // Peregrine Hawk actively stooping through the flock!
-    rudderSpacing: 0.26,   // Lower alignment -> hawk constantly cleaves & scatters sub-clouds into chaos!
-    rudderSize: 0.44,
-    stiffness: 2.7,
-    current: 0.44,
-    flowAngle: 1.45,
-    verticalWaveGain: 0.65,
-    hawkActive: true,
-    seedCoherent: true,
-    warmupSteps: 260,
-    preSampleFrames: 340,
+    label: 'Boiling',
+    gridCount: 100,         // Full infrared heat + hot ambient -> violent bubbles & swirling steam!
+    lampOn: true,
+    lampXFrac: 0.36,
+    rudderSpacing: 84,      // Ambient 84°C -> turbulent boiling vapor & condensation plumes -> Chaotic!
+    rudderSize: 0,          // Pure H2O (0% Salt)
+    stiffness: 1.00,
+    current: 0.20,
+    flowAngle: 0.75,
+    chillRodActive: false,
+    chillXFrac: 0.74,
+    probeXFrac: 0.42,
+    probeYFrac: 0.55,
+    warmupSteps: 300,
+    preSampleFrames: 320,
   },
 };
 
-export const WORLD_ORDER = ['stream', 'city', 'pendulum', 'murmuration'];
+export const WORLD_ORDER = ['stream', 'city', 'pendulum', 'phase'];
 
 export const WORLDS = {
   stream: {
@@ -453,93 +466,100 @@ export const WORLDS = {
     createScene: (container, sim, callbacks) => new PendulumScene(container, sim, callbacks),
   },
 
-  murmuration: {
-    id: 'murmuration',
-    navLabel: 'Murmuration',
-    subtitle: 'Emergent flocking & phase transitions',
-    hint: 'Drag scene to orbit · Send & drag hawk through flock',
-    ariaScene: 'Interactive 3D emergent starling murmuration at golden hour',
-    traceLabel: 'Flock',
-    barrierPlaceLabel: 'Send Hawk',
-    barrierParkLabel: 'Recall Hawk',
+  phase: {
+    id: 'phase',
+    navLabel: 'Phase Change',
+    subtitle: 'Ice, liquid convection & steam transitions',
+    hint: 'Drag probe, heat lamp or chill rod · Drag scene to orbit',
+    ariaScene: 'Interactive 3D sealed glass water phase-change thermal chamber with molecular microscope',
+    traceLabel: 'Probe',
+    secondaryToggle: {
+      onLabel: 'Lamp On',
+      offLabel: 'Lamp Off',
+      title: 'Turn the overhead infrared heat lamp on or off',
+      isOn: (sim) => Boolean(sim.lampOn),
+      toggle: (sim) => sim.toggleLamp(),
+    },
+    barrierPlaceLabel: 'Insert Chill Rod',
+    barrierParkLabel: 'Remove Chill Rod',
     barrierTitle:
-      'Release or recall a Peregrine Hawk — drag the hawk through the sky to split and sculpt the murmuration live',
-    disturbLabel: 'Startle',
-    disturbTitle: 'Send a sudden acoustic startle burst rippling through the starling flock',
-    resetLabel: 'Scatter',
-    resetTitle:
-      'Scatter all starlings into random headings and watch coherent flocking emerge spontaneously',
+      'Insert or remove the draggable cryogenic copper chill rod to extract local heat and nucleate eddies or frost',
+    disturbLabel: 'Shake',
+    disturbTitle: 'Physically jolt the glass tank to excite liquid slosh waves and eddies',
+    resetLabel: 'Reset',
+    resetTitle: 'Reset chamber temperature & phase equilibrium and clear manifold trail',
     resetClearsWorld: true,
-    onResetWorld: (sim) => sim.scatter(true),
+    onResetWorld: (sim) => sim.reset(true),
     showTimeline: false,
     traceToggle: {
-      primary: { mode: 'flow', label: 'Heading' },
-      secondary: { mode: 'order', label: 'Order Φ' },
+      primary: { mode: 'flow', label: 'Flow' },
+      secondary: { mode: 'phase', label: 'Temp' },
     },
     defaultTraceMode: 'flow',
     hasPaceControl: false,
     muteSpacingWhenSingle: false,
-    stepsPerFrame: 2,
+    stepsPerFrame: 3,
     sliderConfig: {
       count: {
-        label: 'Flock Size',
-        min: 1,
-        max: 360,
+        label: 'Lamp Heat',
+        min: 0,
+        max: 100,
         step: 1,
-        format: (v) => (Math.round(v) === 1 ? '1 bird' : `${Math.round(v)}`),
+        isFloat: true,
+        format: (v) => `${Math.round(v)}%`,
       },
       spacing: {
-        label: 'Alignment',
-        min: 0.00,
-        max: 1.00,
-        step: 0.01,
-        format: (v) => Number(v).toFixed(2),
+        label: 'Ambient',
+        min: -20,
+        max: 130,
+        step: 1,
+        format: (v) => (v > 0 ? `+${Math.round(v)}°C` : `${Math.round(v)}°C`),
       },
       size: {
-        label: 'Cohesion',
-        min: 0.00,
-        max: 1.00,
-        step: 0.01,
-        format: (v) => Number(v).toFixed(2),
+        label: 'Salt (NaCl)',
+        min: 0,
+        max: 100,
+        step: 1,
+        format: (v) => `${Math.round(v)}%`,
       },
       stiffness: {
-        label: 'Vision',
-        min: 1.0,
-        max: 5.5,
-        step: 0.1,
-        format: (v) => `${Number(v).toFixed(1)} m`,
+        label: 'Pressure',
+        min: 0.40,
+        max: 2.50,
+        step: 0.05,
+        format: (v) => `${Number(v).toFixed(2)} atm`,
       },
       current: {
-        label: 'Noise',
-        min: 0.00,
+        label: 'Viscosity',
+        min: 0.15,
         max: 1.00,
         step: 0.01,
         format: (v) => Number(v).toFixed(2),
       },
       angle: {
-        label: 'Speed',
-        min: 0.40,
-        max: 1.60,
-        step: 0.05,
+        label: 'Lamp Focus',
+        min: 0.25,
+        max: 1.00,
+        step: 0.01,
         isDegrees: false,
-        format: (v) => `${Number(v).toFixed(2)}×`,
+        format: (v) => Number(v).toFixed(2),
       },
     },
-    presets: MURMURATION_PRESETS,
+    presets: PHASE_PRESETS,
     defaultPreset: 'quasi',
-    isBarrierActive: (sim) => Boolean(sim.hawkActive),
+    isBarrierActive: (sim) => Boolean(sim.chillRodActive),
     parkBarrier: (sim) => {
-      sim.hawkActive = false;
+      sim.chillRodActive = false;
     },
     toggleBarrier: (sim, scene) => {
-      sim.toggleHawk();
+      sim.toggleChillRod();
       scene.triggerRippleVisual();
     },
     triggerShock: (sim, scene) => {
-      sim.injectDisturbance();
+      sim.injectShake();
       scene.triggerRippleVisual();
     },
-    createSim: () => new MurmurationSim(),
-    createScene: (container, sim, callbacks) => new MurmurationScene(container, sim, callbacks),
+    createSim: () => new PhaseChangeSim(48, 32),
+    createScene: (container, sim, callbacks) => new PhaseChangeScene(container, sim, callbacks),
   },
 };

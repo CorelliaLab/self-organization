@@ -8,7 +8,7 @@
     <title>Self-Organization — Emergent Flow &amp; Phase Manifolds</title>
     <meta
       name="description"
-      content="An interactive multi-world 3D self-organization exhibit connecting woodland stream dynamics, living city growth, an inverted pendulum, and a starling murmuration onto the same phase-space manifold."
+      content="An interactive multi-world 3D self-organization exhibit connecting woodland stream dynamics, living city growth, an inverted pendulum, and water phase transitions onto the same phase-space manifold."
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -69,13 +69,13 @@
         </button>
         <button
           type="button"
-          id="world-btn-murmuration"
+          id="world-btn-phase"
           class="world-tab"
-          data-world="murmuration"
+          data-world="phase"
           aria-pressed="false"
         >
-          <span class="world-dot world-dot--murmuration" aria-hidden="true"></span>
-          Murmuration
+          <span class="world-dot world-dot--phase" aria-hidden="true"></span>
+          Phase Change
         </button>
       </nav>
 
@@ -158,6 +158,15 @@
             </label>
 
             <div class="action-group">
+              <button
+                type="button"
+                id="btn-lamp"
+                class="icon-btn"
+                hidden
+                title="Turn the overhead infrared heat lamp on or off"
+              >
+                Lamp On
+              </button>
               <button
                 type="button"
                 id="btn-rock"

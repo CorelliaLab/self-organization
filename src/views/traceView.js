@@ -26,13 +26,16 @@ export class TraceView {
     this.energyBuf = new Float32Array(this.capacity);
     this.targetBuf = new Float32Array(this.capacity);
     this.orderBuf = new Float32Array(this.capacity);
+    this.tempBuf = new Float32Array(this.capacity);
+    this.meltPoint = 0.0;
+    this.boilPoint = 100.0;
     this.head = 0;
     this.count = 0;
     this.sampleTick = 0;
 
     // Display configuration (defaults preserve Woodland Stream 100% identically!)
     this.showTimeline = false;
-    this.mode = 'flow'; // 'flow' | 'popcap' | 'energy' | 'order'
+    this.mode = 'flow'; // 'flow' | 'popcap' | 'energy' | 'order' | 'phase'
 
     // Smoothly adapting vertical scale with a physical floor so laminar stays genuinely flat
     this.minHalfScale = 0.0045;
@@ -72,6 +75,7 @@ export class TraceView {
     this.energyBuf.fill(-2);
     this.targetBuf.fill(0);
     this.orderBuf.fill(0);
+    this.tempBuf.fill(20);
     this.head = 0;
     this.count = 0;
     this.halfScale = 0.008;
@@ -86,6 +90,9 @@ export class TraceView {
     this.energyBuf[this.head] = meta && meta.energy !== undefined ? meta.energy : -2;
     this.targetBuf[this.head] = meta && meta.target !== undefined ? meta.target : 0;
     this.orderBuf[this.head] = meta && meta.order !== undefined ? meta.order : 0;
+    this.tempBuf[this.head] = meta && meta.temp !== undefined ? meta.temp : 20;
+    if (meta && meta.meltPoint !== undefined) this.meltPoint = meta.meltPoint;
+    if (meta && meta.boilPoint !== undefined) this.boilPoint = meta.boilPoint;
 
     this.head = (this.head + 1) % this.capacity;
     if (this.count < this.capacity) this.count++;
@@ -120,6 +127,10 @@ export class TraceView {
         this.readingEl.textContent = `E ${sign}${Math.abs(e).toFixed(2)}`;
       } else if (this.mode === 'order' && meta && meta.order !== undefined) {
         this.readingEl.textContent = `Φ ${Math.max(0, Math.min(1, meta.order)).toFixed(2)}`;
+      } else if (this.mode === 'phase' && meta && meta.temp !== undefined) {
+        const t = meta.temp;
+        const sign = t < -0.05 ? '−' : '';
+        this.readingEl.textContent = `${sign}${Math.abs(t).toFixed(0)}°C · ${meta.phaseLabel || 'Liquid'}`;
       } else if (meta && meta.angleDeg !== undefined) {
         const deg = meta.angleDeg;
         const sign = deg > 0 ? '+' : deg < 0 ? '−' : ' ';
@@ -545,6 +556,140 @@ export class TraceView {
         ctx.fillStyle = '#cc5a2c';
         ctx.beginPath();
         ctx.arc(lastX, lastY, 2.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+      return;
+    }
+
+    if (this.mode === 'phase') {
+      // -----------------------------------------------------------------------
+      // TEMP / PHASE MODE: Local probe temperature T(t) vs live Melt & Boil thresholds
+      // Visually shows freezing-point depression (Salt), boiling-point shift (Pressure),
+      // and latent-heat plateaus as H2O transitions reversibly across Ice / Liquid / Steam!
+      // -----------------------------------------------------------------------
+      const { tempBuf, meltPoint, boilPoint } = this;
+      const tMin = -26.0;
+      const tMax = 148.0;
+      const topY = padTop + 12;
+      const botY = padTop + plotH - 2;
+      const usableH = Math.max(24, botY - topY);
+      const mapY = (temp) => {
+        const clamped = Math.max(tMin, Math.min(tMax, temp));
+        const norm = (clamped - tMin) / (tMax - tMin);
+        return botY - norm * usableH;
+      };
+
+      const yMelt = mapY(meltPoint);
+      const yBoil = mapY(boilPoint);
+
+      // Subtle shaded phase bands (frost below Melt, vapor above Boil)
+      ctx.fillStyle = 'rgba(72, 160, 206, 0.08)';
+      ctx.fillRect(padLeft, yMelt, plotW, Math.max(0, botY - yMelt));
+      ctx.fillStyle = 'rgba(218, 108, 62, 0.07)';
+      ctx.fillRect(padLeft, topY, plotW, Math.max(0, yBoil - topY));
+
+      // Dashed live Boil threshold (shifts dynamically with Pressure & Salt!)
+      ctx.strokeStyle = 'rgba(208, 92, 48, 0.52)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(padLeft, yBoil);
+      ctx.lineTo(padLeft + plotW, yBoil);
+      ctx.stroke();
+
+      // Dashed live Melt threshold (drops dynamically below 0°C as Salt NaCl increases!)
+      ctx.strokeStyle = 'rgba(42, 134, 178, 0.56)';
+      ctx.beginPath();
+      ctx.moveTo(padLeft, yMelt);
+      ctx.lineTo(padLeft + plotW, yMelt);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Left axis live Melt & Boil temperature ticks
+      ctx.fillStyle = 'rgba(34, 58, 72, 0.80)';
+      ctx.font = '500 8px "JetBrains Mono", monospace';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${Math.round(boilPoint)}°`, padLeft - 3, yBoil);
+      const meltLabel = meltPoint < -0.4 ? `−${Math.round(Math.abs(meltPoint))}°` : '0°';
+      ctx.fillText(meltLabel, padLeft - 3, yMelt);
+
+      // Compact inline legend
+      ctx.textAlign = 'left';
+      ctx.fillStyle = 'rgba(36, 118, 152, 0.94)';
+      ctx.fillText('● Temp', padLeft + 4, padTop + 3);
+      ctx.fillStyle = 'rgba(42, 134, 178, 0.88)';
+      ctx.fillText(`-- Melt ${meltLabel}`, padLeft + 48, padTop + 3);
+      ctx.fillStyle = 'rgba(204, 88, 46, 0.88)';
+      ctx.fillText(`-- Boil ${Math.round(boilPoint)}°`, padLeft + 114, padTop + 3);
+
+      if (count >= 2) {
+        let lastX = xStart;
+        let lastY = yMelt;
+        let lastTemp = 20;
+
+        // Soft vertical gradient fill under temperature curve
+        const grad = ctx.createLinearGradient(0, yBoil, 0, yMelt);
+        grad.addColorStop(0, 'rgba(214, 102, 52, 0.22)');
+        grad.addColorStop(0.55, 'rgba(46, 140, 174, 0.14)');
+        grad.addColorStop(1, 'rgba(84, 176, 214, 0.16)');
+
+        ctx.beginPath();
+        ctx.moveTo(xStart, botY);
+        for (let i = 0; i < count; i++) {
+          const t = tempBuf[(startIdx + i) % capacity];
+          const x = xStart + i * stepX;
+          const y = mapY(t);
+          ctx.lineTo(x, y);
+          lastX = x;
+          lastY = y;
+          lastTemp = t;
+        }
+        ctx.lineTo(lastX, botY);
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        // Crisp temperature trajectory colored smoothly from ice-blue -> ocean-teal -> coral-steam!
+        const strokeGrad = ctx.createLinearGradient(0, yBoil, 0, yMelt);
+        strokeGrad.addColorStop(0, 'rgba(212, 86, 44, 0.96)');
+        strokeGrad.addColorStop(0.5, 'rgba(34, 122, 156, 0.94)');
+        strokeGrad.addColorStop(1, 'rgba(56, 156, 204, 0.94)');
+
+        ctx.beginPath();
+        for (let i = 0; i < count; i++) {
+          const t = tempBuf[(startIdx + i) % capacity];
+          const x = xStart + i * stepX;
+          const y = mapY(t);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = strokeGrad;
+        ctx.lineWidth = 1.9;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+
+        // Phase-colored live sensor bead
+        const dotColor =
+          lastTemp <= meltPoint + 0.5
+            ? '#3da2d4'
+            : lastTemp >= boilPoint - 0.5
+              ? '#d85c30'
+              : '#24829c';
+        const glow = ctx.createRadialGradient(lastX, lastY, 0, lastX, lastY, 8);
+        glow.addColorStop(0, dotColor + '7a');
+        glow.addColorStop(1, dotColor + '00');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(lastX, lastY, 8, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = dotColor;
+        ctx.beginPath();
+        ctx.arc(lastX, lastY, 2.8, 0, Math.PI * 2);
         ctx.fill();
       }
 
