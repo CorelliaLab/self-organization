@@ -13,7 +13,7 @@ import { ROAD_LEN, NUM_LANES, MERGE_X, RAMP_LEN } from '../sim/trafficSim.js';
 const HALF_ROAD = ROAD_LEN * 0.5;   // 36.0
 const LANE_W = 1.68;
 const ROAD_W = NUM_LANES * LANE_W + 1.1; // ~7.82
-const MAX_CARS = 110;
+const MAX_CARS = 190;
 
 // Map lane index (0 = top outer merge lane, 3 = bottom inner fast lane) to world Z
 function laneToZ(lane) {
@@ -1059,6 +1059,7 @@ export class TrafficScene {
 
     for (let i = 0; i < cars.length; i++) {
       const c = cars[i];
+      if (c.x < -12.3 || c.x > ROAD_LEN + 12.3) continue;
       const wx = simXToWorldX(c.x);
       const wz = laneToZ(c.visualLane);
       placeVehicle(wx, wz, c.yaw || 0, c.brake, c.colorIdx, c.typeIdx);
@@ -1111,13 +1112,13 @@ export class TrafficScene {
       this.probeOrbGroup.scale.setScalar(curScale);
     }
 
-    // Detect sharpest discharge boundary (stopped jam behind -> free asphalt ahead!) for soft crimson shimmer
+    // Detect sharpest discharge boundary (stopped jam behind -> free asphalt ahead!) strictly non-wrapping
     const bins = this.sim.speedBins;
     let bestJump = 0;
     let bestBin = -1;
-    for (let b = 0; b < 36; b++) {
+    for (let b = 0; b < 34; b++) {
       const vHere = bins[b];
-      const vAhead = bins[(b + 2) % 36];
+      const vAhead = bins[b + 2];
       const jump = vAhead - vHere;
       if (vHere < this.sim.current * 0.42 && jump > bestJump) {
         bestJump = jump;

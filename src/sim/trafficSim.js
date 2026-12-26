@@ -1,16 +1,21 @@
-// LA I-405 Freeway Phantom Traffic Jam, MOBIL Lane-Changing & CBF Safety Simulator
+// LA I-405 Freeway Open-Boundary Phantom Traffic Jam, MOBIL Lane-Changing & CBF Safety Simulator
 // -----------------------------------------------------------------------------
 // Combines:
-// 1. Canonical Bando Optimal-Velocity car-following with finite human reaction lag (tau)
-//    -> exact Hopf bifurcation generating self-sustaining backward stop-and-go waves.
-// 2. Discrete-time Control Barrier Function (CBF) safety filter across a continuous
-//    lateral occupancy envelope (|visualLane_a - visualLane_b| < 0.78) so oncoming cars
-//    slam on emergency ABS brakes during tight cut-ins and NEVER clip through each other.
-// 3. Full 4-lane MOBIL opportunistic lane-changing (with occasional impatient cut-ins
-//    that trigger CBF hard braking and spread jams laterally across all lanes).
-// 4. Curved LA on-ramp with cooperative Zipper Merge vs. aggressive Bad Merge cut-ins.
+// 1. Open-boundary highway (upstream inflow at SPAWN_X -> unobstructed free exit at EXIT_X):
+//    jams propagate strictly backward (-x) and vanish off the left horizon, while traffic
+//    downstream of any jam, merge, glare beam, or wreck accelerates cleanly to free flow
+//    with ZERO periodic wrap-around!
+// 2. Canonical Bando Optimal-Velocity car-following with finite human reaction lag (tau)
+//    -> convective Hopf instability generating realistic backward stop-and-go waves.
+// 3. Discrete-time Control Barrier Function (CBF) safety filter across a continuous
+//    lateral occupancy envelope (|visualLane_a - visualLane_b| < 0.78) + nonholonomic
+//    Ackermann steering (cars only change lanes while moving forward, <= 22.8 deg).
+// 4. Full 4-lane MOBIL opportunistic lane-changing + curved LA zipper/bad-merge on-ramp.
 
-export const ROAD_LEN = 72.0;        // Periodic freeway loop length (world units)
+export const ROAD_LEN = 72.0;        // Framed freeway core span [0, 72] (world x in [-36, +36])
+export const SPAWN_X = -12.8;        // Upstream (left) open highway entry matching full asphalt end (-48.8)
+export const EXIT_X = ROAD_LEN + 12.8; // Downstream (right) open highway exit matching full asphalt end (+48.8)
+const SPAN_LEN = EXIT_X - SPAWN_X;   // Full 97.6-unit open corridor
 export const NUM_LANES = 4;          // Lanes 0 (top/outer merge lane) .. 3 (inner fast lane)
 export const LANE_W = 1.68;          // World width of one lane (shared with TrafficScene)
 export const CAR_LEN = 1.66;         // Longitudinal safety envelope (> max visual van 1.63 -> zero clip!)
@@ -19,23 +24,12 @@ export const MERGE_X = 43.0;         // Longitudinal x where curved on-ramp join
 export const RAMP_LEN = 22.0;        // Travel distance along curved on-ramp
 const HIST_LEN = 72;                 // Reaction-delay ring buffer (~2.0s at dt=0.028s)
 const CBF_MAX_BRAKE = 24.0;          // Emergency ABS braking capability for CBF safety shield
-const LAT_ENV = 0.78;                // Continuous lateral lane-overlap envelope (cars width ~0.78 / laneW 1.68)
-const MAX_STEER_TAN = 0.42;          // Max Ackermann lane-change slope |vz / vx| <= 0.42 (~22.8° max heading!)
+const LAT_ENV = 0.78;                // Continuous lateral lane-overlap envelope (car width ~0.78 / laneW 1.68)
+const MAX_STEER_TAN = 0.42;          // Max Ackermann lane-change slope |vz / vx| <= 0.42 (~22.8 deg max heading)
+const NUM_BINS = 48;
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
-}
-
-function wrapX(x) {
-  let r = x % ROAD_LEN;
-  if (r < 0) r += ROAD_LEN;
-  return r;
-}
-
-function forwardDist(fromX, toX) {
-  let d = toX - fromX;
-  if (d < 0) d += ROAD_LEN;
-  return d;
 }
 
 function mulberry32(seed) {
@@ -60,7 +54,7 @@ export class TrafficSim {
     this.ny = 36;
 
     // 6 slider-mapped parameters
-    this.gridCount = 54;       // Density: total active mainline cars (16..88)
+    this.gridCount = 54;       // Density: target free-flow car density across framed road (16..88)
     this.rudderSpacing = 0.88; // Reaction Lag tau (0.15..1.40 s)
     this.rudderSize = 0;       // Merge Flow (0..100%)
     this.stiffness = 85;       // Zipper Skill (0..100%)
@@ -90,6 +84,8 @@ export class TrafficSim {
     this.cars = [];
     this.rampCars = [];
     this.rampSpawnAccum = 0;
+    this._laneNextGap = [5.5, 5.5, 5.5, 5.5];
+    this._phantomNucleateTimer = 4.2;
     this.laneChangeCount = 0;
     this.cbfInterventions = 0;
 
@@ -106,6 +102,11 @@ export class TrafficSim {
     this.reset(true);
   }
 
+  _targetLaneSpacing() {
+    const carsPerLaneCore = Math.max(1.0, this.gridCount / NUM_LANES);
+    return ROAD_LEN / carsPerLaneCore;
+  }
+
   _makeCar(lane, x, speed, colorIdx, typeIdx) {
     const gapHist = new Float32Array(HIST_LEN);
     const dvHist = new Float32Array(HIST_LEN);
@@ -117,12 +118,13 @@ export class TrafficSim {
       fromLane: lane,
       visualLane: lane,
       yaw: 0,             // True nonholonomic kinematic heading angle (rad)
-      x: wrapX(x),
+      x,
       v: speed,
       a: 0,
       brake: 0,           // 0..1 brake-light intensity
       cbfActive: 0,       // 1 when emergency CBF ABS braking triggered
       brakeTap: 0,        // Remaining manual brake-tap seconds
+      hesitate: 0,        // Subtle organic human hesitation (open-boundary convective nucleation)
       mergeCooldown: 0,   // Seconds before next lane change
       glareFactor: 0,
       colorIdx,
@@ -144,23 +146,27 @@ export class TrafficSim {
     this.brakeTapTimer = 0;
     this.laneChangeCount = 0;
     this.cbfInterventions = 0;
+    this._phantomNucleateTimer = 4.2;
 
-    const total = clamp(Math.round(this.gridCount), 16, 88);
+    const spacing = Math.max(CAR_LEN + MIN_GAP + 0.55, this._targetLaneSpacing());
     const v0 = this.current * MPH_TO_UNITS;
 
-    for (let i = 0; i < total; i++) {
-      const lane = i % NUM_LANES;
-      const idxInLane = Math.floor(i / NUM_LANES);
-      const laneCount = Math.ceil((total - lane) / NUM_LANES);
-      const spacing = ROAD_LEN / Math.max(1, laneCount);
-      const x = wrapX(idxInLane * spacing + lane * (spacing * 0.27) + (this._rng() - 0.5) * 0.30);
-      const colorIdx = Math.floor(this._rng() * 8);
-      const typeRoll = this._rng();
-      const typeIdx = typeRoll > 0.88 ? 2 : typeRoll > 0.52 ? 1 : 0;
-      const car = this._makeCar(lane, x, v0 * 0.94, colorIdx, typeIdx);
-      const initGap = Math.max(1.2, spacing - CAR_LEN);
-      car.gapHist.fill(initGap);
-      this.cars.push(car);
+    // Populate the entire open corridor [SPAWN_X, EXIT_X] cleanly at the desired density
+    for (let lane = 0; lane < NUM_LANES; lane++) {
+      let x = SPAWN_X + 0.8 + lane * (spacing * 0.27);
+      while (x < EXIT_X - 1.2) {
+        const jitter = (this._rng() - 0.5) * Math.min(0.45, (spacing - CAR_LEN - MIN_GAP) * 0.25);
+        const cx = clamp(x + jitter, SPAWN_X + 0.3, EXIT_X - 0.6);
+        const colorIdx = Math.floor(this._rng() * 8);
+        const typeRoll = this._rng();
+        const typeIdx = typeRoll > 0.88 ? 2 : typeRoll > 0.52 ? 1 : 0;
+        const car = this._makeCar(lane, cx, v0 * (0.93 + lane * 0.025), colorIdx, typeIdx);
+        const initGap = Math.max(1.2, spacing - CAR_LEN);
+        car.gapHist.fill(initGap);
+        this.cars.push(car);
+        x += spacing;
+      }
+      this._laneNextGap[lane] = spacing * (0.90 + 0.20 * this._rng());
     }
 
     if (clearHistory) {
@@ -191,66 +197,23 @@ export class TrafficSim {
         this._seedCleanPhantomWave();
       }
     } else if (this.gridCount !== prevCount) {
-      this._reconcileCarCount();
-    }
-  }
-
-  _reconcileCarCount() {
-    const target = clamp(Math.round(this.gridCount), 16, 88);
-    const v0 = this.current * MPH_TO_UNITS;
-
-    while (this.cars.length > target) {
-      const counts = [0, 0, 0, 0];
-      for (const c of this.cars) counts[c.lane]++;
-      let maxLane = 0;
-      for (let l = 1; l < NUM_LANES; l++) if (counts[l] > counts[maxLane]) maxLane = l;
-      const idx = this.cars.findIndex((c) => c.lane === maxLane);
-      if (idx >= 0) this.cars.splice(idx, 1);
-      else this.cars.pop();
-    }
-
-    while (this.cars.length < target) {
-      let bestLane = 0;
-      let bestMidX = 10;
-      let bestGap = -1;
+      const targetSpacing = this._targetLaneSpacing();
       for (let l = 0; l < NUM_LANES; l++) {
-        const laneCars = this.cars
-          .filter((c) => c.lane === l || Math.abs(c.visualLane - l) < LAT_ENV)
-          .sort((a, b) => a.x - b.x);
-        if (laneCars.length === 0) {
-          bestLane = l;
-          bestMidX = ROAD_LEN * 0.5;
-          bestGap = ROAD_LEN;
-          break;
-        }
-        for (let i = 0; i < laneCars.length; i++) {
-          const cur = laneCars[i];
-          const nxt = laneCars[(i + 1) % laneCars.length];
-          const gap = forwardDist(cur.x, nxt.x);
-          if (gap > bestGap) {
-            bestGap = gap;
-            bestLane = l;
-            bestMidX = wrapX(cur.x + gap * 0.5);
-          }
-        }
+        this._laneNextGap[l] = Math.min(this._laneNextGap[l], targetSpacing * 1.08);
       }
-      if (bestGap < CAR_LEN * 2.2) break; // Never spawn into an already jammed gap!
-      const colorIdx = Math.floor(this._rng() * 8);
-      const typeIdx = this._rng() > 0.88 ? 2 : this._rng() > 0.52 ? 1 : 0;
-      const car = this._makeCar(bestLane, bestMidX, v0 * 0.72, colorIdx, typeIdx);
-      car.gapHist.fill(Math.max(1.5, bestGap * 0.5 - CAR_LEN));
-      this.cars.push(car);
     }
   }
 
   _seedCleanPhantomWave() {
-    const center = 44.0;
+    // Seed a single crisp brake wave in the downstream half so it marches backward (-x)
+    // across the probe while traffic downstream (right) flows freely to the horizon!
+    const center = 56.0;
     for (const c of this.cars) {
-      const distBack = forwardDist(c.x, center);
-      if (distBack < 12.0) {
+      const distBack = center - c.x;
+      if (distBack > 0 && distBack < 12.0) {
         const strength = Math.sin((distBack / 12.0) * Math.PI);
-        c.v *= 1.0 - strength * 0.82;
-        c.brake = strength * 0.9;
+        c.v *= 1.0 - strength * 0.84;
+        c.brake = strength * 0.92;
       }
     }
   }
@@ -274,14 +237,14 @@ export class TrafficSim {
     this.wreckX = clamp(xWorld + ROAD_LEN * 0.5, 8.0, ROAD_LEN - 8.0);
   }
 
-  injectDisturbance(gx = 46, _gy = 18) {
-    const targetX = clamp((gx / this.nx) * ROAD_LEN, 6, ROAD_LEN - 6);
+  injectDisturbance(gx = 50, _gy = 18) {
+    const targetX = clamp((gx / this.nx) * ROAD_LEN, 8.0, ROAD_LEN - 4.0);
     for (let lane = 1; lane <= 2; lane++) {
       let best = null;
       let bestDist = 1e9;
       for (const c of this.cars) {
         if (c.lane !== lane) continue;
-        const d = Math.min(forwardDist(c.x, targetX), forwardDist(targetX, c.x));
+        const d = Math.abs(c.x - targetX);
         if (d < bestDist) {
           bestDist = d;
           best = c;
@@ -298,11 +261,11 @@ export class TrafficSim {
     }
   }
 
-  // Find immediate leader & follower in targetLane considering continuous lateral occupancy!
+  // Open-boundary lane scan: looks strictly ahead (+x) and strictly behind (-x) with ZERO wrap-around!
   _scanLaneAt(targetLane, xPos, excludeId = -1) {
-    let minFwd = ROAD_LEN;
+    let minFwd = 999.0;
     let leadCar = null;
-    let minBack = ROAD_LEN;
+    let minBack = 999.0;
     let backCar = null;
 
     for (let i = 0; i < this.cars.length; i++) {
@@ -310,15 +273,19 @@ export class TrafficSim {
       if (o.id === excludeId) continue;
       if (o.lane !== targetLane && Math.abs(o.visualLane - targetLane) >= LAT_ENV) continue;
 
-      const df = forwardDist(xPos, o.x);
-      if (df < minFwd) {
-        minFwd = df;
-        leadCar = o;
+      if (o.x >= xPos) {
+        const df = o.x - xPos;
+        if (df < minFwd) {
+          minFwd = df;
+          leadCar = o;
+        }
       }
-      const db = forwardDist(o.x, xPos);
-      if (db < minBack) {
-        minBack = db;
-        backCar = o;
+      if (o.x <= xPos) {
+        const db = xPos - o.x;
+        if (db < minBack) {
+          minBack = db;
+          backCar = o;
+        }
       }
     }
 
@@ -330,24 +297,25 @@ export class TrafficSim {
     };
   }
 
-  // Find the tightest physical leader ahead of car `c` across its continuous lateral envelope!
-  // Because any car halfway into or out of `c`'s lane lies within |visualLane - c.visualLane| < LAT_ENV,
-  // this guarantees zero side-swipe or lane-change clipping under the CBF filter.
+  // Open-boundary tightest physical leader ahead of car `c` across its continuous lateral envelope!
+  // Cars past the downstream-most vehicle see completely unobstructed open freeway (gapNow = 999).
   _findTightestLeader(c) {
-    let bestGap = ROAD_LEN;
+    let bestGap = 999.0;
     let bestLeadV = this.current * MPH_TO_UNITS;
     let bestLead = null;
 
     for (let i = 0; i < this.cars.length; i++) {
       const o = this.cars[i];
       if (o.id === c.id) continue;
-      // Check both target lane AND live visual lane envelope (dual-lane shadow occupancy!)
+      // Strict open-road ahead check (with id tie-breaker if two cars ever share identical x)
+      if (o.x < c.x || (o.x === c.x && o.id <= c.id)) continue;
+
       const sameTarget = o.lane === c.lane;
       const latOverlap = Math.abs(o.visualLane - c.visualLane) < LAT_ENV;
       const enteringMyLane = Math.abs(o.visualLane - c.lane) < LAT_ENV;
       if (!sameTarget && !latOverlap && !enteringMyLane) continue;
 
-      const df = forwardDist(c.x, o.x) - CAR_LEN;
+      const df = o.x - c.x - CAR_LEN;
       if (df < bestGap) {
         bestGap = df;
         bestLeadV = o.v;
@@ -355,10 +323,14 @@ export class TrafficSim {
       }
     }
 
-    // Lane 0 Fender Bender obstruction acts as a zero-speed stalled car!
-    if (this.wreckActive && (c.lane === this.wreckLane || Math.abs(c.visualLane - this.wreckLane) < LAT_ENV)) {
-      const dWreck = forwardDist(c.x, this.wreckX) - (CAR_LEN + 0.95);
-      if (dWreck > -0.2 && dWreck < bestGap) {
+    // Lane 0 Fender Bender obstruction strictly ahead of `c` acts as a zero-speed stalled car!
+    if (
+      this.wreckActive &&
+      this.wreckX > c.x - 0.3 &&
+      (c.lane === this.wreckLane || Math.abs(c.visualLane - this.wreckLane) < LAT_ENV)
+    ) {
+      const dWreck = this.wreckX - c.x - (CAR_LEN + 0.95);
+      if (dWreck > -0.4 && dWreck < bestGap) {
         bestGap = dWreck;
         bestLeadV = 0.0;
         bestLead = null;
@@ -370,16 +342,13 @@ export class TrafficSim {
 
   // Discrete-Time Control Barrier Function (CBF) Safety Filter:
   // Enforces h(s, v, v_lead) = (s - MIN_GAP) - max(0, v - v_lead)^2 / (2 * CBF_MAX_BRAKE) >= 0.
-  // Returns { acc, triggered } guaranteeing zero collision even during sudden cut-ins!
   _applyCBFSafety(c, nomAcc, gapNow, leadV) {
     const dt = this.dt;
-    // Account for leader possibly braking slightly next step for extra safety margin
     const effGap = gapNow - MIN_GAP;
     let vSafe;
     if (effGap <= 0.0) {
       vSafe = Math.max(0.0, leadV - Math.min(2.5, -effGap * 6.0));
     } else {
-      // Maximum speed from which ABS emergency braking stops safely at MIN_GAP behind leader
       vSafe = leadV + Math.sqrt(2.0 * CBF_MAX_BRAKE * effGap);
     }
 
@@ -390,6 +359,111 @@ export class TrafficSim {
       return { acc: safeAcc, triggered };
     }
     return { acc: nomAcc, triggered: false };
+  }
+
+  // Upstream (left) open-boundary inflow: feeds fresh cars onto the 4 lanes at SPAWN_X
+  // matching the DENSITY slider without ever colliding with backed-up queues!
+  _spawnUpstreamInflow(v0Base) {
+    const targetSpacing = this._targetLaneSpacing();
+    const minSafe = CAR_LEN + MIN_GAP + 0.65;
+
+    for (let l = 0; l < NUM_LANES; l++) {
+      // Find the upstream-most car currently occupying lane l's lateral envelope
+      let minX = Infinity;
+      let tailCar = null;
+      for (let i = 0; i < this.cars.length; i++) {
+        const o = this.cars[i];
+        if (o.lane !== l && Math.abs(o.visualLane - l) >= LAT_ENV) continue;
+        if (o.x < minX) {
+          minX = o.x;
+          tailCar = o;
+        }
+      }
+
+      const avail = tailCar ? minX - SPAWN_X : 999.0;
+      const desiredGap = Math.min(this._laneNextGap[l], targetSpacing * 1.18);
+      const jamWaitExtra = tailCar && tailCar.v < 1.2 ? 0.45 : 0.0;
+      const needed = Math.max(minSafe + jamWaitExtra, desiredGap);
+
+      if (avail >= needed) {
+        const vDesLane = v0Base * (0.95 + l * 0.032);
+        let spawnV = vDesLane * 0.96;
+        if (tailCar && avail < 16.0) {
+          const entryGap = Math.max(0.0, avail - CAR_LEN);
+          const safeDist = Math.max(0.0, entryGap - MIN_GAP - 0.35);
+          const vSafeIn = tailCar.v + Math.sqrt(2.0 * (CBF_MAX_BRAKE * 0.42) * safeDist);
+          // Match tailCar smoothly when entering behind a departing jam so waves exit cleanly off-screen
+          const smoothMatch = tailCar.v + Math.max(0.0, (entryGap - 2.4) * 1.15);
+          spawnV = clamp(Math.min(spawnV, vSafeIn, smoothMatch), 0.25, vDesLane);
+        }
+
+        const colorIdx = Math.floor(this._rng() * 8);
+        const typeRoll = this._rng();
+        const typeIdx = typeRoll > 0.88 ? 2 : typeRoll > 0.52 ? 1 : 0;
+        const car = this._makeCar(l, SPAWN_X, spawnV, colorIdx, typeIdx);
+        const initGap = clamp(avail - CAR_LEN, MIN_GAP + 0.3, 18.0);
+        car.gapHist.fill(initGap);
+        this.cars.push(car);
+        this._laneNextGap[l] = targetSpacing * (0.90 + 0.20 * this._rng());
+      }
+    }
+  }
+
+  // Organic convective perturbation on a pure supercritical open freeway (no glare/wreck/heavy merge):
+  // Real human drivers occasionally ease off the pedal slightly (e.g. checking a mirror / grade crest).
+  // In Free Flow (low density / fast tau), that gentle dip completely damps out;
+  // in Phantom Jam (dense + slow tau), the Bando Hopf instability amplifies it into a true
+  // backward-marching phantom shockwave while traffic downstream stays 100% open & free!
+  _maybeNucleateConvectivePhantomWave(dt, v0Base, tau, mergeRate) {
+    if (this.glareOn || this.wreckActive || mergeRate > 0.12) return;
+    if (this.gridCount < 44 || tau < 0.58) return;
+
+    this._phantomNucleateTimer -= dt;
+    if (this._phantomNucleateTimer > 0) return;
+
+    // Only trigger when the downstream nucleation stretch [50, 68] is currently clear & free-flowing
+    let downstreamSlow = false;
+    let downstreamCount = 0;
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      if (c.x >= 46.0 && c.x <= 68.0) {
+        downstreamCount++;
+        if (c.v < v0Base * 0.62) {
+          downstreamSlow = true;
+          break;
+        }
+      }
+    }
+
+    if (downstreamSlow || downstreamCount < 11) {
+      this._phantomNucleateTimer = 1.2;
+      return;
+    }
+
+    // Pick 2 adjacent middle-lane cars near x ~ 58..63 to exhibit a brief natural human hesitation (~1.25s)
+    const nucX = 58.0 + this._rng() * 5.0;
+    const baseLane = this._rng() > 0.5 ? 1 : 0;
+    let triggered = false;
+    for (let dl = 0; dl <= 1; dl++) {
+      const lane = baseLane + dl;
+      let best = null;
+      let bestD = 99;
+      for (let i = 0; i < this.cars.length; i++) {
+        const c = this.cars[i];
+        if (c.lane !== lane || c.x < 52.0 || c.x > 66.0) continue;
+        const d = Math.abs(c.x - nucX);
+        if (d < bestD) {
+          bestD = d;
+          best = c;
+        }
+      }
+      if (best) {
+        best.hesitate = 1.25;
+        triggered = true;
+      }
+    }
+
+    this._phantomNucleateTimer = triggered ? 6.2 + this._rng() * 2.8 : 1.5;
   }
 
   step() {
@@ -407,7 +481,11 @@ export class TrafficSim {
     const zipperSkill = this.stiffness / 100.0;
     const mergeRate = this.rudderSize / 100.0;
 
-    // 1. Spawn & advance curved on-ramp vehicles feeding into Lane 0 at MERGE_X (with strict non-overlap!)
+    // 0. Open-boundary upstream highway inflow at SPAWN_X & organic supercritical wave nucleation
+    this._spawnUpstreamInflow(v0Base);
+    this._maybeNucleateConvectivePhantomWave(dt, v0Base, tau, mergeRate);
+
+    // 1. Spawn & advance curved on-ramp vehicles feeding into Lane 0 at MERGE_X (strict non-overlap!)
     if (mergeRate > 0.02) {
       this.rampSpawnAccum += dt * (0.14 + mergeRate * 0.68);
       const rampClear =
@@ -454,16 +532,13 @@ export class TrafficSim {
               ? clamp(scan0.backCar.v * 0.94, 2.2, v0Base * 0.92)
               : v0Base * 0.82;
 
-        // CBF-verified merge safety: even a rude Bad-Merge cut-in guarantees backCar's CBF
-        // can slam on its brakes and stop WITHOUT clipping, AND has forward room to roll onto Lane 0!
+        // CBF-verified merge safety + forward runway so ramp car rolls forward diagonally onto Lane 0!
         const closingV = Math.max(0, backV - mergedV);
         const cbfStopMargin = MIN_GAP + 0.38 + (closingV * closingV) / (2.0 * (CBF_MAX_BRAKE * 0.85));
         const politeFwd = MIN_GAP + 1.05 + zipperSkill * 0.85;
         const politeBack = cbfStopMargin + 0.45 + zipperSkill * 0.95;
 
         const canMergeSmooth = scan0.fwdGap >= politeFwd && scan0.backGap >= politeBack;
-        // Aggressive non-zipper cut-in: squeezes tightly ahead of backCar (forcing CBF brake slam!),
-        // while still requiring forward runway so it drives diagonally forward onto Lane 0!
         const canCutInSafe =
           zipperSkill < 0.45 &&
           distToNose < 1.35 &&
@@ -472,36 +547,18 @@ export class TrafficSim {
           scan0.backGap >= cbfStopMargin;
 
         if (distToNose < 1.45 && (canMergeSmooth || canCutInSafe)) {
-          const newCar = this._makeCar(0, wrapX(MERGE_X + 0.2), mergedV, rc.colorIdx, rc.typeIdx);
+          const newCar = this._makeCar(0, MERGE_X + 0.2, mergedV, rc.colorIdx, rc.typeIdx);
           newCar.fromLane = 0;
           newCar.visualLane = -0.68; // Smoothly drives forward-diagonally from apron into Lane 0!
           newCar.yaw = -0.16;
           newCar.mergeCooldown = 2.2;
-          newCar.gapHist.fill(Math.max(0.8, scan0.fwdGap));
+          newCar.gapHist.fill(Math.min(18.0, Math.max(0.8, scan0.fwdGap)));
           this.cars.push(newCar);
 
           // In Bad Merge, the cut-in immediately startles the trailing Lane 0 driver!
           if (!canMergeSmooth && scan0.backCar) {
             scan0.backCar.brake = 1.0;
             scan0.backCar.cbfActive = 1.0;
-          }
-
-          // Keep fleet count bounded by recycling a free car near the misty periodic seam
-          const maxFleet = clamp(Math.round(this.gridCount), 16, 88) + 2;
-          if (this.cars.length > maxFleet) {
-            let farIdx = -1;
-            let bestScore = -1;
-            for (let k = 0; k < this.cars.length; k++) {
-              const cand = this.cars[k];
-              if (cand.id === newCar.id || cand.brakeTap > 0) continue;
-              const edgeDist = Math.min(cand.x, ROAD_LEN - cand.x);
-              const score = 10.0 - edgeDist + (cand.v > v0Base * 0.6 ? 4.0 : 0.0);
-              if (score > bestScore) {
-                bestScore = score;
-                farIdx = k;
-              }
-            }
-            if (farIdx >= 0) this.cars.splice(farIdx, 1);
           }
 
           this.rampCars.splice(i, 1);
@@ -516,7 +573,6 @@ export class TrafficSim {
       const acc = clamp((targetV - rc.v) * 3.0, -14.0, 4.4);
       rc.v = Math.max(0, rc.v + acc * dt);
       let nextS = Math.min(RAMP_LEN - 0.15, rc.s + rc.v * dt);
-      // Strict hard non-overlap along the curved on-ramp!
       if (i > 0) {
         const maxS = this.rampCars[i - 1].s - (CAR_LEN + 0.45);
         if (nextS > maxS) {
@@ -528,26 +584,26 @@ export class TrafficSim {
       rc.brake += ((acc < -0.9 || rc.v < 0.6 ? clamp(-acc / 6.0 + (rc.v < 0.6 ? 0.55 : 0), 0, 1) : 0) - rc.brake) * 0.30;
     }
 
-    // Precompute coarse lane-speed bins for cross-lane awareness & shockwave telemetry
+    // Precompute non-wrapping lane-speed bins across [SPAWN_X, EXIT_X] for cross-lane awareness
     const laneBinSpeed = [
-      new Float32Array(36),
-      new Float32Array(36),
-      new Float32Array(36),
-      new Float32Array(36),
+      new Float32Array(NUM_BINS),
+      new Float32Array(NUM_BINS),
+      new Float32Array(NUM_BINS),
+      new Float32Array(NUM_BINS),
     ];
     const laneBinCount = [
-      new Uint8Array(36),
-      new Uint8Array(36),
-      new Uint8Array(36),
-      new Uint8Array(36),
+      new Uint8Array(NUM_BINS),
+      new Uint8Array(NUM_BINS),
+      new Uint8Array(NUM_BINS),
+      new Uint8Array(NUM_BINS),
     ];
     for (const c of this.cars) {
-      const bi = Math.min(35, Math.floor((c.x / ROAD_LEN) * 36));
+      const bi = clamp(Math.floor(((c.x - SPAWN_X) / SPAN_LEN) * NUM_BINS), 0, NUM_BINS - 1);
       laneBinSpeed[c.lane][bi] += c.v;
       laneBinCount[c.lane][bi]++;
     }
     for (let l = 0; l < NUM_LANES; l++) {
-      for (let b = 0; b < 36; b++) {
+      for (let b = 0; b < NUM_BINS; b++) {
         laneBinSpeed[l][b] = laneBinCount[l][b] > 0 ? laneBinSpeed[l][b] / laneBinCount[l][b] : v0Base;
       }
     }
@@ -565,10 +621,10 @@ export class TrafficSim {
       let effGapNow = gapNow;
       const dvNow = c.v - leadV;
 
-      // Cooperative Zipper Merge: when Zipper Skill is high, Lane 0 car right upstream
+      // Cooperative Zipper Merge: when Zipper Skill is high, Lane 0 car strictly upstream
       // of an active ramp merger gently eases speed slightly without hard braking
       if (c.lane === 0 && activeRampMerger && zipperSkill > 0.50) {
-        const distBeforeMerge = forwardDist(c.x, MERGE_X);
+        const distBeforeMerge = MERGE_X - c.x;
         if (distBeforeMerge > 1.8 && distBeforeMerge < 6.0 && effGapNow < 5.5) {
           const easeGap = Math.max(effGapNow * 0.78, distBeforeMerge - 1.5);
           if (easeGap < effGapNow) {
@@ -577,10 +633,12 @@ export class TrafficSim {
         }
       }
 
-      // Driver perception delay ring buffer (reaction lag tau)
-      c.gapHist[c.histHead] = effGapNow;
+      // Driver perception delay ring buffer (reaction lag tau), smoothly ramped across off-screen lead-in
+      c.gapHist[c.histHead] = Math.min(28.0, effGapNow);
       c.dvHist[c.histHead] = dvNow;
-      const readIdx = (c.histHead - delaySteps + HIST_LEN) % HIST_LEN;
+      const inletBlend = clamp((c.x - SPAWN_X) / 10.0, 0.0, 1.0);
+      const effDelay = Math.max(2, Math.round(2 + (delaySteps - 2) * inletBlend));
+      const readIdx = (c.histHead - effDelay + HIST_LEN) % HIST_LEN;
       const gapDel = c.gapHist[readIdx];
       const dvDel = c.dvHist[readIdx];
       c.histHead = (c.histHead + 1) % HIST_LEN;
@@ -591,7 +649,7 @@ export class TrafficSim {
       // Sun Glare optical slowdown band!
       let glareHit = 0;
       if (this.glareOn) {
-        const dxGlare = Math.min(forwardDist(c.x, this.glareX), forwardDist(this.glareX, c.x));
+        const dxGlare = Math.abs(c.x - this.glareX);
         if (dxGlare < this.glareHalfWidth) {
           glareHit = 0.5 * (1.0 + Math.cos((dxGlare / this.glareHalfWidth) * Math.PI));
           vDes *= 1.0 - glareHit * (0.58 + caution * 0.16);
@@ -599,9 +657,9 @@ export class TrafficSim {
       }
       c.glareFactor += (glareHit - c.glareFactor) * 0.25;
 
-      // Subtle adjacent-lane awareness (drivers lift slightly when adjacent lane suddenly flashes red)
-      const bi = Math.min(35, Math.floor((c.x / ROAD_LEN) * 36));
-      const biAhead = (bi + 1) % 36;
+      // Subtle adjacent-lane awareness (strictly non-wrapping bin ahead!)
+      const bi = clamp(Math.floor(((c.x - SPAWN_X) / SPAN_LEN) * NUM_BINS), 0, NUM_BINS - 1);
+      const biAhead = Math.min(NUM_BINS - 1, bi + 1);
       let adjMinV = v0Base;
       if (c.lane > 0) adjMinV = Math.min(adjMinV, laneBinSpeed[c.lane - 1][biAhead]);
       if (c.lane < NUM_LANES - 1) adjMinV = Math.min(adjMinV, laneBinSpeed[c.lane + 1][biAhead]);
@@ -619,6 +677,12 @@ export class TrafficSim {
       // Asymmetric delayed-reaction over-braking amplification (Hopf jamiton driver)
       if (gapDel < sCrit * 1.45 && dvDel > 0.35) {
         nomAcc -= (0.48 + caution * 0.85) * (tau / 0.80) * Math.min(4.5, dvDel);
+      }
+
+      // Organic brief human hesitation in supercritical open traffic (then driver accelerates cleanly away!)
+      if (c.hesitate > 0) {
+        c.hesitate = Math.max(0, c.hesitate - dt);
+        nomAcc = Math.min(nomAcc, -8.2);
       }
 
       // Manual temporary 1.45s Brake Tap trigger (then driver fully recovers!)
@@ -640,16 +704,13 @@ export class TrafficSim {
     }
 
     // 3. Integrate velocities, nonholonomic Ackermann forward-coupled lane changes, & vivid brake lights
-    let sumSpeed = 0;
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
       c._prevX = c.x;
       c._prevVisualLane = c.visualLane;
       c.v = clamp(c.v + c.a * dt, 0.0, v0Base * 1.14);
 
-      // Nonholonomic Ackermann car kinematics:
-      // A car CANNOT slide sideways! Lateral speed is strictly bounded by forward speed:
-      // |v_lat| <= c.v * MAX_STEER_TAN (~22.8° max diagonal steering angle!).
+      // Nonholonomic Ackermann car kinematics: |v_lat| <= c.v * MAX_STEER_TAN (~22.8 deg max heading!)
       const laneDiff = c.lane - c.visualLane;
       let latWorld = 0.0;
       if (Math.abs(laneDiff) > 0.006) {
@@ -669,9 +730,9 @@ export class TrafficSim {
         c.fromLane = c.lane;
       }
 
-      // Advance forward along the road strictly conserving total speed along the diagonal path
+      // Advance strictly forward along the open freeway conserving total speed along diagonal path
       const fwdWorld = Math.sqrt(Math.max(0.0, c.v * c.v - latWorld * latWorld));
-      c.x = wrapX(c.x + fwdWorld * dt);
+      c.x += fwdWorld * dt;
 
       if (c.mergeCooldown > 0) c.mergeCooldown -= dt;
 
@@ -679,24 +740,24 @@ export class TrafficSim {
       const brakingTarget =
         c.cbfActive > 0.5
           ? 1.0
-          : c.a < -0.65 || c.brakeTap > 0
+          : c.a < -0.65 || c.brakeTap > 0 || c.hesitate > 0
             ? clamp((-c.a - 0.35) / 4.0 + (c.brakeTap > 0 ? 0.65 : 0), 0.35, 1.0)
             : c.v < v0Base * 0.22
               ? 0.65
               : 0.0;
       c.brake += (brakingTarget - c.brake) * 0.34;
-
-      sumSpeed += c.v;
     }
 
-    // 4. Hard 2D Non-Overlap Invariant Pass across ALL pairs sharing lateral envelope (guarantees ZERO clipping!)
+    // 4. Hard 2D Non-Overlap Invariant Pass (front-to-back along open road, ZERO wrap-around!)
+    //    Processing downstream cars first guarantees pushbacks cascade cleanly upstream without residual overlap.
+    const order = this.cars.slice().sort((a, b) => b.x - a.x);
     for (let sweep = 0; sweep < 2; sweep++) {
-      for (let i = 0; i < this.cars.length; i++) {
-        const c = this.cars[i];
+      for (let i = 0; i < order.length; i++) {
+        const c = order[i];
         const { gapNow, leadV, leadCar } = this._findTightestLeader(c);
         if (gapNow < MIN_GAP) {
           const pushBack = MIN_GAP - gapNow + 0.02;
-          c.x = wrapX(c.x - pushBack);
+          c.x = Math.max(SPAWN_X - 2.0, c.x - pushBack);
           if (leadCar) {
             c.v = Math.min(c.v, leadV * 0.94);
           } else {
@@ -708,12 +769,10 @@ export class TrafficSim {
     }
 
     // 4b. Post-constraint Nonholonomic Heading & Lateral Invariant:
-    //     Guarantees net |dz| <= max(0, net_dx) * MAX_STEER_TAN even if emergency separation braked a car!
+    //     Guarantees net |dz| <= max(0, netDx) * MAX_STEER_TAN even if emergency separation braked a car!
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
-      let netDx = c.x - c._prevX;
-      if (netDx < -ROAD_LEN * 0.5) netDx += ROAD_LEN;
-      if (netDx > ROAD_LEN * 0.5) netDx -= ROAD_LEN;
+      const netDx = c.x - c._prevX;
       const fwdDx = Math.max(0.0, netDx);
       const maxDz = fwdDx * MAX_STEER_TAN;
       const rawDz = (c.visualLane - c._prevVisualLane) * LANE_W;
@@ -729,21 +788,35 @@ export class TrafficSim {
       }
     }
 
+    // 4c. Open Downstream Horizon Exit: despawn vehicles cleanly once they drive past EXIT_X!
+    for (let i = this.cars.length - 1; i >= 0; i--) {
+      if (this.cars[i].x > EXIT_X) {
+        if (this.cars[i].id === this.brakeTapCarId) {
+          this.brakeTapCarId = -1;
+          this.brakeTapTimer = 0;
+        }
+        this.cars.splice(i, 1);
+      }
+    }
+
     // 5. Full 4-Lane MOBIL Opportunistic Lane-Changing (with Occasional Impatient Cut-Ins!)
     //    Strictly requires forward motion OR open forward runway so cars only steer diagonally forward!
     const impatientProb = 0.05 + (1.0 - caution) * 0.14;
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
       if (c.mergeCooldown > 0 || Math.abs(c.visualLane - c.lane) > 0.08) continue;
+      // Don't start brand-new lane changes off the visible edges
+      if (c.x < SPAWN_X + 2.0 || c.x > EXIT_X - 4.0) continue;
 
       const curScan = this._scanLaneAt(c.lane, c.x, c.id);
       const dWreckAhead =
-        this.wreckActive && c.lane === this.wreckLane ? forwardDist(c.x, this.wreckX) - (CAR_LEN + 0.95) : 999;
+        this.wreckActive && c.lane === this.wreckLane && this.wreckX > c.x
+          ? this.wreckX - c.x - (CAR_LEN + 0.95)
+          : 999.0;
       const blockedByWreck = dWreckAhead < 18.0;
       const effCurFwd = Math.min(curScan.fwdGap, dWreckAhead);
 
       // Nonholonomic runway check: never try to pull out while boxed dead-stopped bumper-to-bumper!
-      // Must either be rolling forward (>= ~9 mph) OR have genuine open runway ahead to accelerate out!
       const hasForwardRunway = blockedByWreck
         ? c.v >= 0.85 || effCurFwd >= 0.90
         : c.v >= 1.25 || effCurFwd >= 1.15;
@@ -756,7 +829,6 @@ export class TrafficSim {
       if (!blockedByWreck && !stuckInSlow) continue;
       if (!blockedByWreck && this._rng() > 0.16) continue;
 
-      // Candidate adjacent lanes (left/right)
       const candidates = [];
       if (c.lane < NUM_LANES - 1) candidates.push(c.lane + 1);
       if (c.lane > 0) candidates.push(c.lane - 1);
@@ -767,7 +839,12 @@ export class TrafficSim {
 
       for (let ci = 0; ci < candidates.length; ci++) {
         const candL = candidates[ci];
-        if (this.wreckActive && candL === this.wreckLane && forwardDist(c.x, this.wreckX) < 16.0) {
+        if (
+          this.wreckActive &&
+          candL === this.wreckLane &&
+          this.wreckX > c.x - 1.5 &&
+          this.wreckX - c.x < 16.0
+        ) {
           continue;
         }
 
@@ -783,9 +860,7 @@ export class TrafficSim {
         // Evaluate rear gap against oncoming car `scan.backCar` using CBF stopping envelope!
         const backV = scan.backCar ? scan.backCar.v : 0;
         const closingV = Math.max(0, backV - c.v);
-        // Absolute CBF non-clipping floor: oncoming car MUST be physically able to ABS-brake without touching!
         const cbfFloor = MIN_GAP + 0.42 + (closingV * closingV) / (2.0 * (CBF_MAX_BRAKE * 0.82));
-        // Comfortable polite margin (no hard braking needed by oncoming car)
         const politeMargin = cbfFloor + 1.15 + caution * 1.1;
 
         let allowed = false;
@@ -793,13 +868,12 @@ export class TrafficSim {
         if (scan.backGap >= politeMargin) {
           allowed = true;
         } else if (scan.backGap >= cbfFloor && (blockedByWreck || this._rng() < impatientProb)) {
-          // Imperfect / impatient lane change! Oncoming car will slam its brakes via CBF!
           allowed = true;
           isCutIn = true;
         }
 
         if (allowed) {
-          const score = scan.fwdGap + leadSpd * 0.6 + (candL > c.lane ? 0.35 : 0.0);
+          const score = Math.min(24.0, scan.fwdGap) + leadSpd * 0.6 + (candL > c.lane ? 0.35 : 0.0);
           if (score > bestScore) {
             bestScore = score;
             chosenLane = candL;
@@ -813,7 +887,6 @@ export class TrafficSim {
         c.lane = chosenLane;
         c.mergeCooldown = 2.6 + this._rng() * 1.4;
         this.laneChangeCount++;
-        // If this was a tight cut-in, immediately alert the oncoming car's brake lights!
         if (triggeredCutInBack) {
           triggeredCutInBack.brake = 1.0;
           triggeredCutInBack.cbfActive = 1.0;
@@ -822,15 +895,20 @@ export class TrafficSim {
     }
 
     // 6. Update spatial speed bins & overhead Speed Probe telemetry
-    this.meanSpeedMph = this.cars.length > 0 ? (sumSpeed / this.cars.length) * UNITS_TO_MPH : this.current;
-
+    let sumSpeed = 0;
+    let visCount = 0;
     const binSum = new Float32Array(36);
     const binCnt = new Uint8Array(36);
     for (const c of this.cars) {
-      const b = Math.min(35, Math.floor((c.x / ROAD_LEN) * 36));
-      binSum[b] += c.v * UNITS_TO_MPH;
-      binCnt[b]++;
+      if (c.x >= 0 && c.x < ROAD_LEN) {
+        sumSpeed += c.v;
+        visCount++;
+        const b = Math.min(35, Math.floor((c.x / ROAD_LEN) * 36));
+        binSum[b] += c.v * UNITS_TO_MPH;
+        binCnt[b]++;
+      }
     }
+    this.meanSpeedMph = visCount > 0 ? (sumSpeed / visCount) * UNITS_TO_MPH : this.current;
     for (let b = 0; b < 36; b++) {
       this.speedBins[b] = binCnt[b] > 0 ? binSum[b] / binCnt[b] : this.current;
     }
@@ -845,7 +923,7 @@ export class TrafficSim {
     const inv2Sig2 = 1.0 / (2.0 * 3.1 * 3.1);
 
     for (const c of this.cars) {
-      const d = Math.min(forwardDist(c.x, this.probeX), forwardDist(this.probeX, c.x));
+      const d = Math.abs(c.x - this.probeX);
       if (d > 9.5) continue;
       const w = Math.exp(-(d * d) * inv2Sig2);
       wSum += w;

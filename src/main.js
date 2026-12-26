@@ -74,7 +74,6 @@ const worldTraceModes = {
   pendulum: 'flow',
   phase: 'flow',
   traffic: 'speed',
-  social: 'consensus',
 };
 let stepAccum = 0;
 let stepsSinceSample = 0;
@@ -103,9 +102,6 @@ function getTraceMeta() {
   }
   if (typeof sim.sampleTrafficMeta === 'function') {
     return sim.sampleTrafficMeta(worldScene.probeGx, worldScene.probeGy);
-  }
-  if (typeof sim.sampleSocialMeta === 'function') {
-    return sim.sampleSocialMeta();
   }
   if (typeof sim.sampleOrderMeta === 'function') {
     return sim.sampleOrderMeta();
@@ -426,8 +422,7 @@ for (const tab of worldTabs) {
       tab.dataset.world,
       tab.dataset.world === 'pendulum' ||
         tab.dataset.world === 'phase' ||
-        tab.dataset.world === 'traffic' ||
-        tab.dataset.world === 'social'
+        tab.dataset.world === 'traffic'
     );
   });
 }

@@ -3,14 +3,12 @@ import { CityGrowthSim } from '../sim/cityGrowthSim.js';
 import { PendulumSim } from '../sim/pendulumSim.js';
 import { PhaseChangeSim } from '../sim/phaseChangeSim.js';
 import { TrafficSim } from '../sim/trafficSim.js';
-import { SocialNormSim } from '../sim/socialNormSim.js';
 import { PRESETS as STREAM_PRESETS } from '../sim/presets.js';
 import { OceanScene } from '../views/oceanScene.js';
 import { CityScene } from '../views/cityScene.js';
 import { PendulumScene } from '../views/pendulumScene.js';
 import { PhaseChangeScene } from '../views/phaseChangeScene.js';
 import { TrafficScene } from '../views/trafficScene.js';
-import { SocialNormScene } from '../views/socialNormScene.js';
 
 // Unified Multi-Demo World Registry
 // -----------------------------------------------------------------------------
@@ -259,11 +257,11 @@ const TRAFFIC_PRESETS = {
     glareXFrac: 0.64,
     wreckActive: false,
     wreckXFrac: 0.68,
-    seedPhantomWave: true,   // Single brief brake tap -> vanishes, wave lives forever!
+    seedPhantomWave: true,   // Single brief brake tap -> marches backward while downstream clears!
     probeXFrac: 0.36,
     probeYFrac: 0.50,
-    warmupSteps: 260,
-    preSampleFrames: 240,
+    warmupSteps: 135,
+    preSampleFrames: 180,
   },
   quasi: {
     label: 'Bad Merge',
@@ -303,74 +301,7 @@ const TRAFFIC_PRESETS = {
   },
 };
 
-const SOCIAL_PRESETS = {
-  laminar: {
-    label: 'Solo (Free Will)',
-    gridCount: 1,            // 1 lone person on the sunlit travertine courtyard!
-    rudderSpacing: 4,
-    rudderSize: 10,          // Virtually zero peer pressure -> flat manifold bowl!
-    stiffness: 50,
-    current: 0,
-    flowAngle: 0.60,
-    showGraph: true,
-    initMode: 'suit',
-    seedLatecomer: false,
-    probeXFrac: 0.50,
-    probeYFrac: 0.50,
-    warmupSteps: 20,
-    preSampleFrames: 90,
-  },
-  periodic: {
-    label: 'Conformity',
-    gridCount: 28,           // Full office crowd locked into Suit norm + 1 fresh Casual latecomer!
-    rudderSpacing: 5,
-    rudderSize: 82,          // Deep double-well cultural basin on Phase Manifold!
-    stiffness: 16,           // Low individuality -> peer pressure pulls latecomer in!
-    current: 0,
-    flowAngle: 0.78,
-    showGraph: true,
-    initMode: 'suit',
-    seedLatecomer: true,
-    probeXFrac: 0.50,
-    probeYFrac: 0.50,
-    warmupSteps: 4,          // Land right as the fresh Casual latecomer frowns inside red tension links!
-    preSampleFrames: 22,
-  },
-  quasi: {
-    label: 'Trend Cycle',
-    gridCount: 28,
-    rudderSpacing: 5,
-    rudderSize: 70,
-    stiffness: 20,
-    current: 76,             // Contrarian fashion fatigue -> Suit <-> Casual cycle across both wells!
-    flowAngle: 0.72,
-    showGraph: true,
-    initMode: 'suit',
-    seedLatecomer: false,
-    probeXFrac: 0.50,
-    probeYFrac: 0.50,
-    warmupSteps: 160,
-    preSampleFrames: 260,
-  },
-  chaotic: {
-    label: 'Culture Clash',
-    gridCount: 34,
-    rudderSpacing: 4,        // Interwoven neighborhood ties across competing fashion tribes
-    rudderSize: 66,
-    stiffness: 82,           // Strong individuality -> persistent rival Suit vs Casual friction!
-    current: 44,
-    flowAngle: 0.52,
-    showGraph: true,
-    initMode: 'mixed',
-    seedLatecomer: false,
-    probeXFrac: 0.50,
-    probeYFrac: 0.50,
-    warmupSteps: 90,
-    preSampleFrames: 210,
-  },
-};
-
-export const WORLD_ORDER = ['stream', 'city', 'pendulum', 'phase', 'traffic', 'social'];
+export const WORLD_ORDER = ['stream', 'city', 'pendulum', 'phase', 'traffic'];
 
 export const WORLDS = {
   stream: {
@@ -802,98 +733,5 @@ export const WORLDS = {
     },
     createSim: () => new TrafficSim(),
     createScene: (container, sim, callbacks) => new TrafficScene(container, sim, callbacks),
-  },
-
-  social: {
-    id: 'social',
-    navLabel: 'Social Norms',
-    subtitle: 'Suit vs. casual conformity & cultural attractors',
-    hint: 'Click any person to flip Suit / Casual · Click Join Late to add a dissenter',
-    ariaScene: 'Interactive 3D office courtyard showing emergent dress-code norms and floor social graph',
-    traceLabel: 'Group Norm',
-    secondaryToggle: {
-      onLabel: 'Graph On',
-      offLabel: 'Graph Off',
-      title: 'Show or hide the social connection graph underneath people’s feet',
-      isOn: (sim) => Boolean(sim.showGraph),
-      toggle: (sim) => sim.toggleGraph(),
-    },
-    barrierPlaceLabel: 'Rebel Wave (5)',
-    barrierParkLabel: 'Rebel Wave (5)',
-    barrierTitle: 'Drop a coordinated group of 5 dissenters wearing the opposite outfit to test tipping points',
-    disturbLabel: 'Join Late',
-    disturbTitle: 'Have 1 newcomer walk in wearing the opposite outfit and feel peer pressure',
-    resetLabel: 'Reset Room',
-    resetTitle: 'Reset courtyard to a mixed 50/50 crowd and watch which cultural basin wins',
-    resetClearsWorld: true,
-    onResetWorld: (sim) => sim.reset(true, 'mixed'),
-    showTimeline: false,
-    traceToggle: {
-      primary: { mode: 'consensus', label: 'Norm' },
-      secondary: { mode: 'comfort', label: 'Comfort' },
-    },
-    defaultTraceMode: 'consensus',
-    hasPaceControl: false,
-    muteSpacingWhenSingle: false,
-    stepsPerFrame: 2,
-    sliderConfig: {
-      count: {
-        label: 'Group Size',
-        min: 1,
-        max: 36,
-        step: 1,
-        format: (v) => (Math.round(v) === 1 ? '1 person' : `${Math.round(v)} people`),
-      },
-      spacing: {
-        label: 'Connections',
-        min: 2,
-        max: 8,
-        step: 1,
-        format: (v) => `${Math.round(v)} links`,
-      },
-      size: {
-        label: 'Peer Pressure',
-        min: 0,
-        max: 100,
-        step: 2,
-        format: (v) => `${Math.round(v)}%`,
-      },
-      stiffness: {
-        label: 'Individuality',
-        min: 0,
-        max: 100,
-        step: 2,
-        format: (v) => `${Math.round(v)}%`,
-      },
-      current: {
-        label: 'Trend Drift',
-        min: 0,
-        max: 100,
-        step: 2,
-        format: (v) => `${Math.round(v)}%`,
-      },
-      angle: {
-        label: 'Shame Reach',
-        min: 0.30,
-        max: 1.00,
-        step: 0.02,
-        isDegrees: false,
-        format: (v) => Number(v).toFixed(2),
-      },
-    },
-    presets: SOCIAL_PRESETS,
-    defaultPreset: 'periodic',
-    isBarrierActive: () => false,
-    parkBarrier: () => {},
-    toggleBarrier: (sim, scene) => {
-      sim.spawnLatecomer(5, false);
-      scene.triggerRippleVisual();
-    },
-    triggerShock: (sim, scene) => {
-      sim.spawnLatecomer(1, false);
-      scene.triggerRippleVisual();
-    },
-    createSim: () => new SocialNormSim(),
-    createScene: (container, sim, callbacks) => new SocialNormScene(container, sim, callbacks),
   },
 };
