@@ -513,17 +513,50 @@ body {
 
 .manifold-wrap {
   cursor: grab;
+  overflow: hidden;
 }
 
 .manifold-wrap:active {
   cursor: grabbing;
 }
 
+.manifold-axis-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+  overflow: hidden;
+}
+
+.manifold-axis-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  font-family: var(--font-mono);
+  font-size: 0.56rem;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  padding: 2.5px 5.5px;
+  border-radius: 999px;
+  white-space: nowrap;
+  color: hsl(196, 36%, 24%);
+  background: hsla(45, 36%, 98%, 0.84);
+  border: 1px solid hsla(196, 26%, 32%, 0.18);
+  box-shadow: 0 1px 4px hsla(200, 24%, 14%, 0.08);
+  will-change: transform;
+}
+
+.manifold-axis-label--y {
+  color: hsl(28, 46%, 32%);
+  border-color: hsla(28, 42%, 38%, 0.22);
+}
+
 /* Bottom Minimal Floating Dock */
 .controls-dock {
   position: absolute;
   left: 50%;
-  bottom: 22px;
+  bottom: 24px;
   transform: translateX(-50%);
   z-index: 14;
   width: min(1040px, calc(100vw - 32px));
@@ -532,7 +565,7 @@ body {
 .archive-footnote {
   position: absolute;
   left: 50%;
-  bottom: 4px;
+  bottom: 5px;
   transform: translateX(-50%);
   z-index: 13;
   font-family: var(--font-sans);

@@ -64,15 +64,37 @@ export class ManifoldView {
     this.radiusStatsCount = 0;
     this.regimeFrameCounter = 0;
 
-    // Optional explicit potential landscape override (e.g., Landau double-well for Social Norms)
+    // Optional explicit potential landscape override (e.g., Landau double-well)
     this.landscapeMode = null;
 
+    // World-specific 3D phase-space axis labels (X = state, Z = rate, Y = attractor basin / curvature)
+    this.axisLabels = {
+      x: 'State s',
+      z: 'Rate ds/dt',
+      y: 'Basin · d²s',
+    };
+    this._projVec = new THREE.Vector3();
+
     this._initThree();
+    this._initAxisLabels();
     this.resize();
   }
 
   setLandscapeMode(cfg = null) {
     this.landscapeMode = cfg;
+  }
+
+  setAxisLabels(labels = null) {
+    if (!labels) return;
+    this.axisLabels = {
+      x: labels.x || 'State s',
+      z: labels.z || 'Rate ds/dt',
+      y: labels.y || 'Basin · d²s',
+    };
+    if (this.xLabelEl) this.xLabelEl.textContent = `${this.axisLabels.x} →`;
+    if (this.zLabelEl) this.zLabelEl.textContent = `${this.axisLabels.z} →`;
+    if (this.yLabelEl) this.yLabelEl.textContent = `↑ ${this.axisLabels.y}`;
+    this._needsRender = true;
   }
 
   _initThree() {
@@ -190,14 +212,60 @@ export class ManifoldView {
     const axisGeo = new THREE.BufferGeometry();
     axisGeo.setAttribute('position', new THREE.BufferAttribute(this.axisPositions, 3));
     const axisMat = new THREE.LineBasicMaterial({
-      color: 0x4c6876,
+      color: 0x3b6070,
       transparent: true,
-      opacity: 0.44,
+      opacity: 0.56,
       depthWrite: false,
     });
     this.axisLines = new THREE.LineSegments(axisGeo, axisMat);
     this.axisLines.renderOrder = 2;
     this.scene.add(this.axisLines);
+
+    // 2b. Crisp 3D Axis Arrowheads (+X state, +Z rate) + Corner Vertical Basin/Curvature Axis (+Y)
+    const half = SHEET_SIZE * 0.5;
+    const arrowGeo = new THREE.ConeGeometry(0.044, 0.13, 10);
+    const arrowMatXZ = new THREE.MeshBasicMaterial({
+      color: 0x2f5a6b,
+      transparent: true,
+      opacity: 0.78,
+    });
+    const arrowMatY = new THREE.MeshBasicMaterial({
+      color: 0x8a5b32,
+      transparent: true,
+      opacity: 0.78,
+    });
+
+    this.xArrow = new THREE.Mesh(arrowGeo, arrowMatXZ);
+    this.xArrow.rotation.z = -Math.PI * 0.5; // Points along +X
+    this.xArrow.position.set(half + 0.05, 0.08, 0);
+    this.xArrow.renderOrder = 4;
+    this.scene.add(this.xArrow);
+
+    this.zArrow = new THREE.Mesh(arrowGeo, arrowMatXZ);
+    this.zArrow.rotation.x = Math.PI * 0.5; // Points along +Z
+    this.zArrow.position.set(0, 0.08, half + 0.05);
+    this.zArrow.renderOrder = 4;
+    this.scene.add(this.zArrow);
+
+    // Delicate vertical Y-axis indicator at corner (-half, y, -half) showing Basin Depth / d²s lift
+    const yStemGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(-half, -0.26, -half),
+      new THREE.Vector3(-half, 0.54, -half),
+    ]);
+    const yStemMat = new THREE.LineBasicMaterial({
+      color: 0x8a5b32,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+    });
+    this.yAxisStem = new THREE.Line(yStemGeo, yStemMat);
+    this.yAxisStem.renderOrder = 3;
+    this.scene.add(this.yAxisStem);
+
+    this.yArrow = new THREE.Mesh(arrowGeo, arrowMatY);
+    this.yArrow.position.set(-half, 0.58, -half);
+    this.yArrow.renderOrder = 4;
+    this.scene.add(this.yArrow);
 
     // 3. Long Fading Trajectory Trail (Ribbon Mesh for crisp line thickness in WebGL)
     const ribbonVerts = TRAIL_LEN * 2;
@@ -296,6 +364,80 @@ export class ManifoldView {
     this._updateSheetGeometry();
   }
 
+  _initAxisLabels() {
+    const layer = document.createElement('div');
+    layer.className = 'manifold-axis-layer';
+    layer.setAttribute('aria-hidden', 'true');
+
+    const mk = (cls, text) => {
+      const el = document.createElement('span');
+      el.className = `manifold-axis-label ${cls}`;
+      el.textContent = text;
+      layer.appendChild(el);
+      return el;
+    };
+
+    this.xLabelEl = mk('manifold-axis-label--x', `${this.axisLabels.x} →`);
+    this.zLabelEl = mk('manifold-axis-label--z', `${this.axisLabels.z} →`);
+    this.yLabelEl = mk('manifold-axis-label--y', `↑ ${this.axisLabels.y}`);
+
+    this.container.appendChild(layer);
+    this.axisLayerEl = layer;
+  }
+
+  _updateAxisLabels() {
+    if (!this.xLabelEl || !this.zLabelEl || !this.yLabelEl) return;
+    const w = this.container.clientWidth || 300;
+    const h = this.container.clientHeight || 220;
+    if (w < 60 || h < 60) return;
+
+    this.camera.updateMatrixWorld();
+    const half = SHEET_SIZE * 0.5;
+    const v = this._projVec;
+
+    const projectAnchor = (ax, ay, az, el) => {
+      v.set(ax, ay, az).project(this.camera);
+      const sx = (v.x * 0.5 + 0.5) * w;
+      const sy = (-v.y * 0.5 + 0.5) * h;
+      const halfW = Math.max(28, (el.offsetWidth || 64) * 0.5);
+      const cx = Math.max(halfW + 6, Math.min(w - halfW - 6, sx));
+      const cy = Math.max(11, Math.min(h - 11, sy));
+      return { el, x: cx, y: cy };
+    };
+
+    const yEdgeX = this.xArrow ? this.xArrow.position.y : 0.08;
+    const yEdgeZ = this.zArrow ? this.zArrow.position.y : 0.08;
+    const yTop = this.yArrow ? this.yArrow.position.y + 0.14 : 0.72;
+
+    const pts = [
+      projectAnchor(half + 0.24, yEdgeX + 0.05, 0, this.xLabelEl),
+      projectAnchor(0, yEdgeZ + 0.05, half + 0.24, this.zLabelEl),
+      projectAnchor(-half, yTop, -half, this.yLabelEl),
+    ];
+
+    // Gentle de-overlap so rotating labels never stack on top of each other
+    for (let i = 0; i < pts.length; i++) {
+      for (let j = i + 1; j < pts.length; j++) {
+        const dx = Math.abs(pts[i].x - pts[j].x);
+        const dy = pts[j].y - pts[i].y;
+        if (dx < 68 && Math.abs(dy) < 17) {
+          const push = (17 - Math.abs(dy)) * 0.55;
+          if (dy >= 0) {
+            pts[i].y = Math.max(11, pts[i].y - push);
+            pts[j].y = Math.min(h - 11, pts[j].y + push);
+          } else {
+            pts[i].y = Math.min(h - 11, pts[i].y + push);
+            pts[j].y = Math.max(11, pts[j].y - push);
+          }
+        }
+      }
+    }
+
+    for (const p of pts) {
+      p.el.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0) translate(-50%, -50%)`;
+    }
+  }
+
   resize() {
     const rect = this.container.getBoundingClientRect();
     const w = Math.max(120, Math.floor(rect.width));
@@ -303,6 +445,7 @@ export class ManifoldView {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this._updateAxisLabels();
   }
 
   clear() {
@@ -611,6 +754,16 @@ export class ManifoldView {
       this.axisPositions[aptr++] = pos.getZ(i1);
     }
     this.axisLines.geometry.attributes.position.needsUpdate = true;
+
+    // Keep +X and +Z arrowheads flush with the warped sheet edges
+    if (this.xArrow) {
+      const yx = pos.getY(mid * N + SHEET_SEG) + 0.012;
+      this.xArrow.position.set(half + 0.055, yx, 0);
+    }
+    if (this.zArrow) {
+      const yz = pos.getY(SHEET_SEG * N + mid) + 0.012;
+      this.zArrow.position.set(0, yz, half + 0.055);
+    }
   }
 
   _updateTrailAndDot() {
@@ -876,6 +1029,7 @@ export class ManifoldView {
     this._updateTrailAndDot();
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
+    this._updateAxisLabels();
     this._needsRender = false;
   }
 
@@ -887,5 +1041,6 @@ export class ManifoldView {
     if (!this._needsRender) return;
     this._needsRender = false;
     this.renderer.render(this.scene, this.camera);
+    this._updateAxisLabels();
   }
 }

@@ -262,6 +262,7 @@ function syncWorldChrome(world) {
   interactionHint.textContent = world.hint;
   interactionHint.classList.remove('is-faded');
   traceLabel.textContent = world.traceLabel;
+  manifoldView.setAxisLabels(world.manifoldAxes);
 
   labelCount.textContent = sc.count.label;
   labelSpacing.textContent = sc.spacing.label;

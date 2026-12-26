@@ -311,6 +311,7 @@ export const WORLDS = {
     hint: 'Drag scene to orbit · Drag amber probe or mossy rock',
     ariaScene: 'Interactive 3D woodland stream and rudder simulation',
     traceLabel: 'Probe · Lateral Current',
+    manifoldAxes: { x: 'Current v', z: 'Rate dv/dt', y: 'Basin · d²v' },
     barrierPlaceLabel: 'Place Rock',
     barrierParkLabel: 'Park Rock',
     barrierTitle: 'Place or remove the upstream mossy boulder to bend the stream',
@@ -370,6 +371,7 @@ export const WORLDS = {
     hint: 'Drag scene to orbit · Drag bridges, docks or amber probe',
     ariaScene: 'Interactive 3D coastal island city growth simulation',
     traceLabel: 'Census',
+    manifoldAxes: { x: 'Flow Δ', z: 'Rate dΔ/dt', y: 'Basin · d²Δ' },
     barrierPlaceLabel: 'Close Bridge',
     barrierParkLabel: 'Open Bridge',
     barrierTitle:
@@ -462,6 +464,7 @@ export const WORLDS = {
     hint: 'Drag brass pendulum head to reposition · Drag scene to orbit',
     ariaScene: 'Interactive 3D cart-pole inverted pendulum with Lyapunov swing-up control',
     traceLabel: 'Pendulum',
+    manifoldAxes: { x: 'Angle θ', z: 'Rate dθ/dt', y: 'Basin · d²θ' },
     barrierPlaceLabel: 'Swing Up',
     barrierParkLabel: 'Free Swing',
     barrierTitle:
@@ -550,6 +553,7 @@ export const WORLDS = {
     hint: 'Drag probe, heat lamp or chill rod · Drag scene to orbit',
     ariaScene: 'Interactive 3D sealed glass water phase-change thermal chamber with molecular microscope',
     traceLabel: 'Probe',
+    manifoldAxes: { x: 'Flow v', z: 'Rate dv/dt', y: 'Basin · d²v' },
     secondaryToggle: {
       onLabel: 'Lamp On',
       offLabel: 'Lamp Off',
@@ -647,6 +651,7 @@ export const WORLDS = {
     hint: 'Drag overhead speed sensor, sun glare or wreck · Drag scene to orbit',
     ariaScene: 'Interactive 3D aerial helicopter simulation of LA I-405 phantom traffic jams',
     traceLabel: 'Sensor',
+    manifoldAxes: { x: 'Speed Δv', z: 'Accel dv/dt', y: 'Basin · d²v' },
     secondaryToggle: {
       onLabel: 'Glare On',
       offLabel: 'Sun Glare',
