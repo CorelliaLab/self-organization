@@ -647,7 +647,7 @@ export class ManifoldView {
   _updateRegimeIndicator() {
     if (!this.regimeEl) return;
 
-    // Check recent physical amplitude first -> calm fixed point
+    // 1. Physical amplitude floor -> calm Fixed Point
     let recentMax = 0;
     const recentN = Math.min(this.bufCount, 80);
     for (let i = 0; i < recentN; i++) {
@@ -660,21 +660,81 @@ export class ManifoldView {
       return;
     }
 
-    const nSpec = Math.min(this.trailCount, 240);
+    // Use the full 420-sample trail window so slow multi-decade cycles (e.g. ~18-yr Kuznets waves)
+    // and fast woodland stream vortex shedding are both resolved cleanly without skipping bin k=1.
+    const nSpec = Math.min(this.trailCount, TRAIL_LEN);
     if (nSpec < 64) {
       this.regimeEl.textContent = 'Transient…';
       return;
     }
 
-    // Spectral DFT analysis on the recent phase trajectory x(t)
     const startIdx = (this.trailHead - nSpec + TRAIL_LEN) % TRAIL_LEN;
+    const arr = new Float32Array(nSpec);
     let mean = 0;
     for (let i = 0; i < nSpec; i++) {
-      mean += this.trailPhaseX[(startIdx + i) % TRAIL_LEN];
+      const v = this.trailPhaseX[(startIdx + i) % TRAIL_LEN];
+      arr[i] = v;
+      mean += v;
     }
     mean /= nSpec;
+    for (let i = 0; i < nSpec; i++) {
+      arr[i] -= mean;
+    }
 
-    const maxBin = Math.min(48, nSpec >> 1);
+    // 2. Poincaré section maxima: measure cycle-to-cycle peak height & return-period repeatability
+    const maxAmps = [];
+    const maxIdxs = [];
+    for (let i = 2; i < nSpec - 2; i++) {
+      const v = arr[i];
+      if (v > 0.08 && v >= arr[i - 1] && v >= arr[i + 1] && v >= arr[i - 2] && v >= arr[i + 2]) {
+        if (maxIdxs.length === 0 || i - maxIdxs[maxIdxs.length - 1] >= 6) {
+          maxAmps.push(v);
+          maxIdxs.push(i);
+        }
+      }
+    }
+
+    let ampCV = 0;
+    if (maxAmps.length >= 2) {
+      let aSum = 0;
+      for (let i = 0; i < maxAmps.length; i++) aSum += maxAmps[i];
+      const aMean = aSum / maxAmps.length;
+      let aVar = 0;
+      for (let i = 0; i < maxAmps.length; i++) {
+        const d = maxAmps[i] - aMean;
+        aVar += d * d;
+      }
+      ampCV = Math.sqrt(aVar / maxAmps.length) / (aMean + 1e-6);
+    }
+
+    let perCV = 0;
+    if (maxIdxs.length >= 3) {
+      const nPer = maxIdxs.length - 1;
+      let pSum = 0;
+      for (let i = 1; i < maxIdxs.length; i++) pSum += maxIdxs[i] - maxIdxs[i - 1];
+      const pMean = pSum / nPer;
+      let pVar = 0;
+      for (let i = 1; i < maxIdxs.length; i++) {
+        const d = maxIdxs[i] - maxIdxs[i - 1] - pMean;
+        pVar += d * d;
+      }
+      perCV = Math.sqrt(pVar / nPer) / (pMean + 1e-6);
+    }
+
+    // 3. Orbital radius variation over recent phase trajectory
+    const rN = Math.min(this.radiusStatsCount, 220);
+    let rSum = 0;
+    for (let i = 0; i < rN; i++) rSum += this.radiusStatsBuf[i];
+    const rMean = rSum / Math.max(1, rN);
+    let rVar = 0;
+    for (let i = 0; i < rN; i++) {
+      const d = this.radiusStatsBuf[i] - rMean;
+      rVar += d * d;
+    }
+    const rCV = Math.sqrt(rVar / Math.max(1, rN)) / (rMean + 1e-6);
+
+    // 4. Scale-invariant spectral perplexity (effective number of active frequency bins, including k=1)
+    const maxBin = Math.min(64, nSpec >> 1);
     const powers = new Float32Array(maxBin);
     let totalPower = 0;
     for (let k = 1; k < maxBin; k++) {
@@ -683,7 +743,7 @@ export class ManifoldView {
       const freq = (2 * Math.PI * k) / nSpec;
       for (let i = 0; i < nSpec; i++) {
         const w = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (nSpec - 1)));
-        const val = (this.trailPhaseX[(startIdx + i) % TRAIL_LEN] - mean) * w;
+        const val = arr[i] * w;
         const ang = freq * i;
         re += val * Math.cos(ang);
         im -= val * Math.sin(ang);
@@ -698,50 +758,30 @@ export class ManifoldView {
       return;
     }
 
-    // Find top spectral peaks (grouping adjacent Hann-windowed sidelobe bins)
-    const peaks = [];
-    for (let k = 2; k < maxBin - 1; k++) {
-      if (powers[k] >= powers[k - 1] && powers[k] >= powers[k + 1]) {
-        const clusterP = powers[k - 1] + powers[k] + powers[k + 1];
-        peaks.push({ k, p: clusterP });
-      }
+    let entropy = 0;
+    for (let k = 1; k < maxBin; k++) {
+      const pn = powers[k] / totalPower;
+      if (pn > 1e-9) entropy -= pn * Math.log(pn);
     }
-    peaks.sort((a, b) => b.p - a.p);
+    const effBins = Math.exp(entropy);
 
-    // Measure orbital radius CV over recent samples
-    const rN = Math.min(this.radiusStatsCount, 180);
-    let rSum = 0;
-    for (let i = 0; i < rN; i++) rSum += this.radiusStatsBuf[i];
-    const rMean = rSum / rN;
-    let rVar = 0;
-    for (let i = 0; i < rN; i++) {
-      const d = this.radiusStatsBuf[i] - rMean;
-      rVar += d * d;
-    }
-    const rCV = Math.sqrt(rVar / rN) / (rMean + 1e-6);
-
-    const domK = peaks[0] ? peaks[0].k : 1;
-    // Sum energy in fundamental + its integer harmonics (2*domK, 3*domK)
-    let harmonicPower = 0;
-    let secondaryIncommensurate = 0;
-    for (const pk of peaks) {
-      const ratio = pk.k / domK;
-      const nearestInt = Math.round(ratio);
-      if (nearestInt >= 1 && nearestInt <= 4 && Math.abs(ratio - nearestInt) < 0.22) {
-        harmonicPower += pk.p;
-      } else if (secondaryIncommensurate === 0) {
-        secondaryIncommensurate = pk.p;
-      }
-    }
-    const harmonicShare = Math.min(1.0, harmonicPower / totalPower);
-    const twoPeakShare = Math.min(1.0, (harmonicPower + secondaryIncommensurate) / totalPower);
-
-    if (harmonicShare > 0.72 && rCV < 0.28) {
-      this.regimeEl.textContent = 'Periodic Orbit';
-    } else if (twoPeakShare > 0.52 && rCV < 0.56) {
-      this.regimeEl.textContent = 'Quasi-Periodic';
-    } else {
+    if (
+      effBins > 6.8 ||
+      (maxIdxs.length >= 3 && perCV > 0.30) ||
+      rCV > 0.46 ||
+      (maxAmps.length < 2 && nSpec >= 180 && rCV > 0.25)
+    ) {
       this.regimeEl.textContent = 'Chaotic';
+    } else if (
+      maxAmps.length >= 2 &&
+      effBins < 2.65 &&
+      ampCV < 0.14 &&
+      perCV < 0.05 &&
+      rCV < 0.36
+    ) {
+      this.regimeEl.textContent = 'Periodic Orbit';
+    } else {
+      this.regimeEl.textContent = 'Quasi-Periodic';
     }
   }
 

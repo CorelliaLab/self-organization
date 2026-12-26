@@ -148,7 +148,7 @@ export const WORLDS = {
     resetClearsWorld: true,
     showTimeline: true,
     hasPopCapToggle: true,
-    defaultTraceMode: 'popcap',
+    defaultTraceMode: 'flow',
     hasPaceControl: true,
     muteSpacingWhenSingle: false,
     // 240 steps/sec * 0.012 yr/step = 2.88 yrs/sec -> 130 yrs (1820->1950) in ~45s at Pace 1.0x (8x slower at 0.125x)

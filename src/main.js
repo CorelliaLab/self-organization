@@ -65,7 +65,7 @@ let lastProbeClearY = 34;
 
 let isPaused = false;
 let activePresetKey = 'periodic';
-let cityTraceMode = 'popcap'; // User-toggleable between 'popcap' (Pop vs Cap) and 'flow'
+let cityTraceMode = 'flow'; // Default to bipolar Flow (mirrors Woodland Stream); toggleable to 'popcap'
 let stepAccum = 0;
 let stepsSinceSample = 0;
 
